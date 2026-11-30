@@ -272,6 +272,13 @@ async function loadTimeOff() {
       timeoffCreditsState.mine = creditRows || [];
       if (noteEl) noteEl.innerHTML = renderTimeOffCreditNote();
       if (edoEl) edoEl.innerHTML = renderTimeOffCredits();
+      if (timeoffCreditsState.openPending) {
+        timeoffCreditsState.openPending = false;
+        if (typeof woSwitchKind === 'function') woSwitchKind('personal');
+        switchTimeOffPill('edo');
+        var card = timeoffCreditsState.highlight && document.getElementById('to-credit-card-' + timeoffCreditsState.highlight);
+        if (card) setTimeout(function () { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 150);
+      }
     } catch (e) {
       if (noteEl) noteEl.innerHTML = '';
       if (edoEl) edoEl.innerHTML = '';
@@ -283,7 +290,26 @@ async function loadTimeOff() {
 // redeems it on a date of their own choosing. Exempt from the monthly cap
 // above and from Annual Leave by construction: it lives in its own table,
 // never time_off_records, so neither is ever touched by this feature. ──
-var timeoffCreditsState = { mine: [] };
+var timeoffCreditsState = { mine: [], highlight: null, openPending: false };
+
+// ── opened from an Event Day Off notification (?open=edo&credit=ID) ──
+// Sent by the work-outing-reminders Edge Function ("You've been given…",
+// "was moved", "expires in 7 days"). Goes to Time Off → 🏆 Event Day Off
+// with that credit highlighted.
+(function () {
+  var m = /[?&]open=edo\b/.exec(window.location.search);
+  if (!m) return;
+  var cm = /[?&]credit=(\d+)/.exec(window.location.search);
+  timeoffCreditsState.highlight = cm ? cm[1] : null;
+  timeoffCreditsState.openPending = true;
+  try { history.replaceState(history.state, '', window.location.pathname + window.location.hash); } catch (e) {}
+  window.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () {
+      if (typeof switchNav === 'function') switchNav('timeoff');
+      if (typeof loadTimeOff === 'function') loadTimeOff();
+    }, 0);
+  });
+})();
 
 function renderTimeOffCreditNote() {
   return timeoffCreditsState.mine.length ? '<div class="to-credit-note">🏆 Event Day Off credits don\'t count towards the limit above.</div>' : '';
@@ -296,6 +322,14 @@ function timeoffCreditExpired(c) {
   return !c.redeemed_date && !!c.expires_at && c.expires_at < today;
 }
 
+// "Sat 28 Nov" / "Sat 28 Nov 2026".
+function timeoffCreditDay(ymd, withYear) {
+  var o = { weekday: 'short', day: 'numeric', month: 'short' };
+  if (withYear) o.year = 'numeric';
+  return new Date(ymd + 'T00:00:00').toLocaleDateString('en-MY', o);
+}
+function timeoffDaysFrom(a, b) { return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000); }
+
 function renderTimeOffCredits() {
   var rows = timeoffCreditsState.mine;
   if (!rows.length) return '<div style="font-size:12px;color:var(--text-secondary);text-align:center;padding:14px 0;">No Event Day Off credits yet.</div>';
@@ -304,8 +338,11 @@ function renderTimeOffCredits() {
   rows.forEach(function (c) {
     var redeemed = !!c.redeemed_date;
     var expired = timeoffCreditExpired(c);
-    var canEdit = redeemed ? (c.redeemed_date >= today) : !expired;
-    html += '<div class="to-reward-card' + (expired ? ' expired' : '') + '">'
+    // Staff can move their picked day only BEFORE that day. From the day
+    // itself onwards, HR changes it (admin page → Event Day Off → ✎).
+    var canEdit = redeemed ? (c.redeemed_date > today) : !expired;
+    var hl = timeoffCreditsState.highlight && String(timeoffCreditsState.highlight) === String(c.id);
+    html += '<div class="to-reward-card' + (expired ? ' expired' : '') + (hl ? ' hl' : '') + '" id="to-credit-card-' + c.id + '">'
       + '<div class="to-reward-top"><div class="to-reward-icon">🏆</div>'
       + '<div><div class="to-reward-title">' + (redeemed ? 'Event Reward — Full Day Off' : 'Event Day Off Credit') + '</div>'
       + '<div class="to-reward-sub">' + escHtml(c.reason) + '</div></div></div>';
@@ -321,6 +358,11 @@ function renderTimeOffCredits() {
     } else {
       var expiryNote = c.expires_at ? ('use by ' + new Date(c.expires_at + 'T00:00:00').toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })) : 'no expiry';
       html += '<div class="to-reward-footer" style="border-top:none;margin-top:0;padding-top:0;"><span>Granted by ' + escHtml(c.granted_by || 'HR') + ' · ' + expiryNote + '</span></div>';
+      // Last week before "use by": a countdown, so it stands out.
+      if (c.expires_at) {
+        var left = timeoffDaysFrom(today, c.expires_at);
+        if (left >= 0 && left <= 7) html += '<div><span class="to-credit-soon">⏳ ' + (left === 0 ? 'Last day to use' : left === 1 ? '1 day left to use' : left + ' days left to use') + '</span></div>';
+      }
     }
     if (canEdit) {
       html += '<div id="to-credit-action-' + c.id + '">'
@@ -328,6 +370,19 @@ function renderTimeOffCredits() {
           ? '<div class="to-credit-change" onclick="showCreditRedeemForm(' + c.id + ')">Change date</div>'
           : '<button class="to-credit-btn" onclick="showCreditRedeemForm(' + c.id + ')">📅 Pick a Date</button>')
         + '</div>';
+      if (redeemed) {
+        var lastDay = new Date(c.redeemed_date + 'T00:00:00'); lastDay.setDate(lastDay.getDate() - 1);
+        html += '<div class="to-credit-lock">You can change this until <b>' + escHtml(timeoffCreditDay(localDateStr(lastDay))) + '</b>. From ' + escHtml(timeoffCreditDay(c.redeemed_date)) + ', ask HR to change it.</div>';
+      }
+    } else if (redeemed && timeoffDaysFrom(c.redeemed_date, today) <= 14) {
+      html += c.redeemed_date === today
+        ? '<div class="to-credit-lock locked">🔒 This date can no longer be changed here. Came to work instead, or need a different day? <b>Please ask HR</b> to change it for you.</div>'
+        : '<div class="to-credit-lock locked">🔒 Need to change this date? Please ask HR.</div>';
+    }
+    if (c.hr_changed_at) {
+      html += '<div class="to-credit-hist">↺ Changed by HR on ' + escHtml(new Date(c.hr_changed_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' }))
+        + ': ' + escHtml(c.hr_change_from ? timeoffCreditDay(c.hr_change_from) : '—') + ' → ' + escHtml(c.hr_change_to ? timeoffCreditDay(c.hr_change_to) : 'date cleared, pick a new day')
+        + (c.hr_change_note ? ' · “' + escHtml(c.hr_change_note) + '”' : '') + '</div>';
     }
     html += '</div>';
   });
@@ -357,17 +412,21 @@ function showCreditRedeemForm(id) {
 async function confirmCreditRedeem(id) {
   var c = timeoffCreditsState.mine.find(function (x) { return x.id === id; });
   if (c && timeoffCreditExpired(c)) { alert('This credit has expired and can no longer be redeemed.'); return; }
+  var today = timeoffState.today || localDateStr();
+  // Already picked and that day has come: only HR can move it now.
+  if (c && c.redeemed_date && c.redeemed_date <= today) { alert('This date can no longer be changed here. Please ask HR to change it for you.'); loadTimeOff(); return; }
   var input = document.getElementById('to-credit-date-' + id);
   var date = input ? input.value : '';
   if (!date) { alert('Please choose a date.'); return; }
-  var today = timeoffState.today || localDateStr();
   if (date < today) { alert('Please pick today or a future date.'); return; }
   if (c && c.expires_at && date > c.expires_at) {
     alert('This credit must be used by ' + new Date(c.expires_at + 'T00:00:00').toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' }) + '. Please pick a date on or before then.');
     return;
   }
   try {
-    var res = await fetch(SURL + '/rest/v1/event_day_off_credits?id=eq.' + id, {
+    // The guard is repeated in the filter, in case the page was left open
+    // past midnight: an empty reply means that day has already come.
+    var res = await fetch(SURL + '/rest/v1/event_day_off_credits?id=eq.' + id + '&or=(redeemed_date.is.null,redeemed_date.gt.' + today + ')', {
       method: 'PATCH',
       headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY, 'Content-Type': 'application/json', 'Prefer': 'return=representation' },
       body: JSON.stringify({ redeemed_date: date, redeemed_at: new Date().toISOString() })

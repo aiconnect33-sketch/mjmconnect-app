@@ -25,6 +25,10 @@ Notifications go only to the staff member who's out, on devices where they
 allowed MJMConnect notifications (the same `push_subscriptions` that get
 announcements). Nothing goes to HR.
 
+The same function also sends the **Event Day Off** notifications (see
+"Event Day Off notifications" below): "You've been given an Event Day Off",
+"Your Event Day Off was moved" (HR changed the date) and "expires in 7 days".
+
 A small timed job (pg_cron) calls the `work-outing-reminders` Edge Function
 every minute. Each call only sends what's due and marks it as sent, so
 nothing is ever sent twice.
@@ -87,6 +91,37 @@ To switch it off later: `select cron.unschedule('work-outing-reminders');`
 3. Leave it: it starts by itself at the planned time. Don't tap I'm Back:
    within a minute of the Back by time you get *"Still out for work?"*.
 
+## Event Day Off notifications
+
+Added after the timer above was already running. To switch them on:
+
+1. **SQL Editor**: run `docs/event-day-off-notify.sql` once.
+2. **Edge Functions → work-outing-reminders → Code**: replace all the code
+   with the code below and click **Deploy** (keep "Verify JWT with legacy
+   secret" off). The every-minute timer stays as it is.
+
+What gets sent, only to the staff member the credit belongs to, on phones
+where MJMConnect notifications are on:
+
+- **Right after HR grants it:** *"🏆 You've been given an Event Day Off.
+  Annual Dinner 2026. Use by 31 Jan 2027. Tap to choose your day."*
+- **When HR changes the date** (admin page → Event Day Off → ✎): *"📅 Your
+  Event Day Off was moved. HR changed it from Sat 28 Nov to Fri 4 Dec."*,
+  or, if HR let them pick again, *"📅 Pick a new day for your Event Day
+  Off."*
+- **9:00 AM, 7 days before "Must be used by"**, only if no day has been
+  picked yet: *"⏳ Your Event Day Off expires in 7 days."* Not sent when
+  there's no use-by date, or when it was granted less than 7 days before
+  that date.
+
+Tapping any of them opens Time Off → 🏆 Event Day Off with that credit
+highlighted.
+
+To check: the reply in `net._http_response` (see "Test it") now also shows
+`edoGranted`, `edoMoved` and `edoExpiring`. If it shows an `edoError`, the
+SQL in step 1 hasn't been run yet (work outing reminders keep working
+either way).
+
 ## Edge Function code
 
 ```typescript
@@ -104,6 +139,14 @@ To switch it off later: `select cron.unschedule('work-outing-reminders');`
 //      is cleared by the app whenever Back by changes).
 //   3. Ends "Not coming back to the office today" outings at closing time
 //      (4:30 PM, Saturday 12:00 PM, Malaysia time).
+// Event Day Off (docs/event-day-off-notify.sql), only to that staff member:
+//   4. "You've been given an Event Day Off" -- once, right after HR grants it.
+//   5. "Your Event Day Off was moved" -- once per date change made by HR.
+//   6. "Your Event Day Off expires in 7 days" -- once, from 9:00 AM Malaysia
+//      time, 7 days before "Must be used by", if no day has been picked yet
+//      (and only if it was granted at least 7 days before that date).
+//   Steps 4-6 run in their own try, so a problem there (e.g. that SQL not
+//   run yet) never stops the work-outing steps.
 // Every step is idempotent -- each row is claimed with a conditional PATCH
 // before sending -- so an extra or overlapping call never sends twice. That's
 // also why no secret is needed: calling it early or often only sends what is
@@ -272,12 +315,12 @@ function closingFor(iso: string): Date {
 
 function short(s: string, n: number) { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
-async function pushTo(email: string, payload: { title: string; body: string; url: string; tag: string }) {
+async function pushTo(email: string, payload: { title: string; body: string; url: string; tag: string }, ttlSeconds = 900) {
   const subs = await rest('GET', 'push_subscriptions?user_email=eq.' + encodeURIComponent(String(email).toLowerCase()) + '&select=endpoint,p256dh,auth');
   let sent = 0;
   for (const s of (Array.isArray(subs) ? subs : [])) {
     try {
-      await sendWebPush({ endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth }, payload);
+      await sendWebPush({ endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth }, payload, ttlSeconds);
       sent++;
     } catch (err) {
       const statusCode = (err as { statusCode?: number })?.statusCode;
@@ -291,13 +334,91 @@ async function pushTo(email: string, payload: { title: string; body: string; url
 
 type Outing = { id: number; staff_email: string; purpose: string; time_out: string; back_by: string | null; rest_of_day: boolean; created_at?: string };
 
+type Credit = { id: number; staff_email: string; reason: string; expires_at: string | null; redeemed_date: string | null; created_at: string; hr_change_from: string | null; hr_change_to: string | null };
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// Today's date in Malaysia, "YYYY-MM-DD".
+function myToday(now: Date): string { return new Date(now.getTime() + MY_OFFSET_MS).toISOString().slice(0, 10); }
+// The Malaysia date of a timestamp, "YYYY-MM-DD".
+function myDateOf(iso: string): string { return new Date(new Date(iso).getTime() + MY_OFFSET_MS).toISOString().slice(0, 10); }
+function addDays(ymd: string, n: number): string { return new Date(Date.parse(ymd + 'T00:00:00Z') + n * DAY_MS).toISOString().slice(0, 10); }
+function daysBetween(a: string, b: string): number { return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY_MS); }
+// "Sat 28 Nov" (withYear: "31 Jan 2027").
+function dayLabel(ymd: string, withYear = false): string {
+  const d = new Date(ymd + 'T00:00:00Z');
+  return withYear
+    ? d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear()
+    : WEEKDAYS[d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()];
+}
+
+const EDO_TTL = 24 * 60 * 60; // still worth showing hours later (phone off overnight)
+const EDO_REMIND_DAYS = 7;
+const EDO_REMIND_HOUR = 9;    // 9:00 AM Malaysia time
+
+async function eventDayOffSteps(now: Date, result: Record<string, number>) {
+  const sel = '&select=id,staff_email,reason,expires_at,redeemed_date,created_at,hr_change_from,hr_change_to';
+
+  // 4. Just granted. Only credits from the last day -- never a backlog.
+  const since = encodeURIComponent(new Date(now.getTime() - DAY_MS).toISOString());
+  const granted: Credit[] = await rest('GET', 'event_day_off_credits?granted_notified_at=is.null&created_at=gte.' + since + sel) || [];
+  for (const c of granted) {
+    const claimed = await rest('PATCH', 'event_day_off_credits?id=eq.' + c.id + '&granted_notified_at=is.null', { granted_notified_at: now.toISOString() });
+    if (!claimed || !claimed.length || !c.staff_email) continue;
+    result.edoGranted++;
+    result.sent += await pushTo(c.staff_email, {
+      title: '🏆 You’ve been given an Event Day Off',
+      body: short(c.reason, 80) + '.' + (c.expires_at ? ' Use by ' + dayLabel(c.expires_at, true) + '.' : '') + ' Tap to choose your day.',
+      url: './?open=edo&credit=' + c.id, tag: 'edo-given-' + c.id,
+    }, EDO_TTL);
+  }
+
+  // 5. Date changed by HR.
+  const changed: Credit[] = await rest('GET', 'event_day_off_credits?hr_changed_at=not.is.null&hr_change_notified_at=is.null' + sel) || [];
+  for (const c of changed) {
+    const claimed = await rest('PATCH', 'event_day_off_credits?id=eq.' + c.id + '&hr_change_notified_at=is.null', { hr_change_notified_at: now.toISOString() });
+    if (!claimed || !claimed.length || !c.staff_email) continue;
+    result.edoMoved++;
+    const from = c.hr_change_from ? dayLabel(c.hr_change_from) : '';
+    result.sent += await pushTo(c.staff_email, c.hr_change_to
+      ? { title: '📅 Your Event Day Off was moved', body: 'HR changed it' + (from ? ' from ' + from : '') + ' to ' + dayLabel(c.hr_change_to) + '. Tap to see it.', url: './?open=edo&credit=' + c.id, tag: 'edo-moved-' + c.id }
+      : { title: '📅 Pick a new day for your Event Day Off', body: 'HR cleared the date' + (from ? ' (was ' + from + ')' : '') + '. Tap to choose a new day.', url: './?open=edo&credit=' + c.id, tag: 'edo-moved-' + c.id },
+      EDO_TTL);
+  }
+
+  // 6. "Must be used by" is 7 days away (or less, if a run was missed), no
+  //    day picked yet. From 9:00 AM Malaysia time.
+  const today = myToday(now);
+  const myHour = new Date(now.getTime() + MY_OFFSET_MS).getUTCHours();
+  if (myHour >= EDO_REMIND_HOUR) {
+    const due: Credit[] = await rest('GET', 'event_day_off_credits?redeemed_date=is.null&expiry_notified_at=is.null'
+      + '&expires_at=gte.' + today + '&expires_at=lte.' + addDays(today, EDO_REMIND_DAYS) + sel) || [];
+    for (const c of due) {
+      // Granted less than 7 days before it expires: the "given" one is enough.
+      if (daysBetween(myDateOf(c.created_at), c.expires_at!) < EDO_REMIND_DAYS) continue;
+      const claimed = await rest('PATCH', 'event_day_off_credits?id=eq.' + c.id + '&expiry_notified_at=is.null&redeemed_date=is.null', { expiry_notified_at: now.toISOString() });
+      if (!claimed || !claimed.length || !c.staff_email) continue;
+      result.edoExpiring++;
+      const left = daysBetween(today, c.expires_at!);
+      result.sent += await pushTo(c.staff_email, {
+        title: '⏳ Your Event Day Off expires ' + (left <= 0 ? 'today' : left === 1 ? 'tomorrow' : 'in ' + left + ' days'),
+        body: short(c.reason, 60) + ': pick a day off on or before ' + dayLabel(c.expires_at!) + ', or it can’t be used. Tap to choose your day.',
+        url: './?open=edo&credit=' + c.id, tag: 'edo-expiry-' + c.id,
+      }, EDO_TTL);
+    }
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders() });
   const now = new Date();
   const nowIso = encodeURIComponent(now.toISOString());
   const lateIso = encodeURIComponent(new Date(now.getTime() - LATE_LIMIT_MS).toISOString());
   const open = 'time_in=is.null&entry_type=neq.voided';
-  const result = { startingSoon: 0, stillOut: 0, closed: 0, sent: 0 };
+  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, sent: 0 };
+  let edoError = '';
 
   try {
     // 1. Planned outings starting in the next 10 minutes. Only ones planned
@@ -343,7 +464,10 @@ Deno.serve(async (req) => {
       if (done && done.length) result.closed++;
     }
 
-    return new Response(JSON.stringify({ ok: true, ...result }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
+    // 4-6. Event Day Off.
+    try { await eventDayOffSteps(now, result); } catch (e) { edoError = String(e); }
+
+    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: String(e), ...result }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   }

@@ -453,6 +453,20 @@ html, body {
 .edo-event-sub { font-size: 10.5px; color: var(--text3); margin-top: 2px; }
 .edo-event-stats { display: flex; gap: 6px; margin: 11px 0 4px; flex-wrap: wrap; }
 .edo-stat { font-size: 10px; font-weight: 700; padding: 3px 9px; border-radius: 20px; }
+.edo-grant-msg { font-size: 11.5px; font-weight: 700; color: #0F6E5C; background: #E3F2EC; border-radius: var(--radius-md); padding: 9px 11px; margin-bottom: 12px; line-height: 1.45; }
+.edo-hist { font-size: 10.5px; color: var(--text3); margin: -2px 0 4px 34px; line-height: 1.45; }
+.edo-chg { background: var(--surface); border: 1.5px solid #D9A441; border-radius: var(--r-md, 12px); padding: 12px; margin: 4px 0 8px; }
+.edo-chg-t { font-size: 13px; font-weight: 700; color: var(--text); }
+.edo-chg-s { font-size: 10.5px; color: var(--text3); margin: 2px 0 10px; }
+.edo-rad { display: flex; gap: 8px; align-items: flex-start; border: 1.5px solid var(--border); border-radius: 11px; padding: 9px 10px; margin-bottom: 7px; font-size: 12px; cursor: pointer; }
+.edo-rad.on { border-color: #854F0B; background: #FFFBF2; }
+.edo-rad input[type=radio] { margin: 2px 0 0; accent-color: #854F0B; flex-shrink: 0; }
+.edo-rad .edo-rad-b { flex: 1; min-width: 0; }
+.edo-rad .edo-rad-sub { display: block; font-size: 10.5px; color: var(--text3); margin-top: 2px; line-height: 1.4; }
+.edo-chg-lbl { font-size: 10.5px; font-weight: 700; color: var(--text2); text-transform: uppercase; letter-spacing: .04em; margin: 8px 0 4px; }
+.edo-chg input[type=date], .edo-chg input[type=text] { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px; font-size: 13px; font-family: inherit; background: #fff; color: var(--text); -webkit-appearance: none; appearance: none; min-width: 0; min-height: 38px; }
+.edo-chg-btns { display: flex; gap: 8px; margin-top: 10px; }
+.edo-chg-btns button { flex: 1; border-radius: 10px; padding: 10px; font-size: 12.5px; font-weight: 700; font-family: inherit; cursor: pointer; }
 .edo-stat.awaiting { background: var(--bg); color: var(--text3); border: 1px solid var(--border); }
 .edo-stat.redeemed { background: #FAEEDA; color: #854F0B; }
 .edo-stat.expired { background: #E2E8E5; color: var(--text3); }
@@ -1926,6 +1940,7 @@ html, body {
         </button>
         <button class="btn-ghost" onclick="hideEventDayOffForm()">Cancel</button>
       </div>
+      <div id="edo-grant-msg" class="edo-grant-msg" style="display:none;"></div>
 
       <!-- Pill toggle (same style as the staff app) in place of the two
            separately-collapsible "My Records"/"All Records" rows. A third
@@ -7587,8 +7602,17 @@ html, body {
       var created = await sbFetch('POST', '/rest/v1/event_day_off_credits', rows);
       if (!created || created.length !== rows.length) throw new Error('Not all credits were saved');
       setLoading('edo-save', false);
+      var names = rows.map(function (r) { return r.staff_name; });
+      var who = names.length === 1 ? 'They get' : names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' and $1') + ' get' : 'Each of them gets';
       hideEventDayOffForm();
       loadEventDayOffCredits();
+      var msg = document.getElementById('edo-grant-msg');
+      if (msg) {
+        msg.textContent = '✓ Granted to ' + (names.length === 1 ? names[0] : names.length + ' staff') + '. ' + who + ' a notification on their phone (where MJMConnect notifications are on).';
+        msg.style.display = 'block';
+        clearTimeout(grantEventDayOff.msgTimer);
+        grantEventDayOff.msgTimer = setTimeout(function () { msg.style.display = 'none'; }, 8000);
+      }
     } catch (e) {
       setLoading('edo-save', false);
       alert('Could not grant Event Day Off. Please try again.');
@@ -7630,10 +7654,22 @@ html, body {
           : status === 'expired'
           ? '<span class="badge" style="background:#E2E8E5;color:var(--text3);">Expired</span>'
           : '<span class="badge" style="background:var(--bg);color:var(--text3);border:1px solid var(--border);">Awaiting Date</span>';
+        edoCreditsById[c.id] = { credit: c, name: name };
+        // ✎ Change date: only on credits that already have a date. Staff
+        // can move it themselves until the day before; from the day itself
+        // it's HR's job.
+        var edit = status === 'redeemed'
+          ? '<div class="btn-icon" style="width:22px;height:22px;font-size:11px;flex-shrink:0;margin-left:6px;color:#854F0B;" onclick="adminEdoShowChange(' + c.id + ')" title="Change date"><i class="ti ti-pencil"></i></div>'
+          : '';
+        var hist = c.hr_changed_at
+          ? '<div class="edo-hist">↺ HR changed ' + escHtml(c.hr_change_from ? edoDay(c.hr_change_from) : '—') + ' → ' + escHtml(c.hr_change_to ? edoDay(c.hr_change_to) : 'cleared (staff picks again)')
+            + ' on ' + escHtml(new Date(c.hr_changed_at).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })) + (c.hr_changed_by ? ' by ' + escHtml(c.hr_changed_by) : '')
+            + (c.hr_change_note ? ' · “' + escHtml(c.hr_change_note) + '”' : '') + '</div>'
+          : '';
         return '<div class="edo-staff-line"><div class="edo-av-sm">' + ini + '</div>'
-          + '<div class="edo-staff-line-name">' + escHtml(name) + '</div>' + badge
+          + '<div class="edo-staff-line-name">' + escHtml(name) + '</div>' + badge + edit
           + '<div class="btn-icon danger" style="width:22px;height:22px;font-size:11px;flex-shrink:0;margin-left:6px;" onclick="revokeEventDayOff(' + c.id + ')" title="Revoke"><i class="ti ti-trash"></i></div>'
-          + '</div>';
+          + '</div>' + hist + '<div id="edo-chg-' + c.id + '"></div>';
       }
 
       // One card per EVENT (grouped by reason + the moment it was granted),
@@ -7687,6 +7723,82 @@ html, body {
     more.style.display = isHidden ? 'block' : 'none';
     var count = more.querySelectorAll('.edo-staff-line').length;
     toggle.textContent = isHidden ? 'Show less ▴' : 'Show ' + count + ' more staff ▾';
+  }
+
+  // ── HR: change the date of a credit that already has one ──
+  var edoCreditsById = {};
+  function edoDay(ymd, withYear) {
+    var o = { weekday: 'short', day: 'numeric', month: 'short' };
+    if (withYear) o.year = 'numeric';
+    return new Date(ymd + 'T00:00:00').toLocaleDateString('en-MY', o);
+  }
+  function adminEdoShowChange(id) {
+    var box = document.getElementById('edo-chg-' + id), entry = edoCreditsById[id];
+    if (!box || !entry) return;
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    var c = entry.credit, first = entry.name.split(' ')[0] || entry.name, today = localDateStr();
+    box.innerHTML = '<div class="edo-chg">'
+      + '<div class="edo-chg-t">Change ' + escHtml(entry.name) + '’s Event Day Off</div>'
+      + '<div class="edo-chg-s">Currently ' + escHtml(edoDay(c.redeemed_date)) + ' · ' + (c.expires_at ? 'must be used by ' + escHtml(edoDay(c.expires_at, true)) : 'no expiry') + '</div>'
+      + '<label class="edo-rad on" id="edo-rad-move-' + id + '"><input type="radio" name="edo-mode-' + id + '" value="move" checked onchange="adminEdoMode(' + id + ')">'
+      + '<span class="edo-rad-b"><b>Move to another date</b>'
+      + '<input type="date" id="edo-chg-date-' + id + '" min="' + today + '" style="margin-top:7px;" onfocus="document.querySelector(\'input[name=edo-mode-' + id + '][value=move]\').checked=true;adminEdoMode(' + id + ')"></span></label>'
+      + '<label class="edo-rad" id="edo-rad-clear-' + id + '"><input type="radio" name="edo-mode-' + id + '" value="clear" onchange="adminEdoMode(' + id + ')">'
+      + '<span class="edo-rad-b"><b>Let ' + escHtml(first) + ' pick again</b><span class="edo-rad-sub">Clears the date. ' + escHtml(first) + ' sees “Pick a Date” again.</span></span></label>'
+      + '<div class="edo-chg-lbl">Must be used by <span style="text-transform:none;font-weight:500;">(optional)</span></div>'
+      + '<input type="date" id="edo-chg-useby-' + id + '" value="' + (c.expires_at || '') + '">'
+      + '<div style="font-size:10.5px;color:var(--text3);margin-top:4px;">If the new date is later, this moves with it.</div>'
+      + '<div class="edo-chg-lbl">Note <span style="text-transform:none;font-weight:500;">(optional)</span></div>'
+      + '<input type="text" id="edo-chg-note-' + id + '" maxlength="120" placeholder="e.g. Came to work on ' + escHtml(edoDay(c.redeemed_date)) + '">'
+      + '<div class="edo-chg-btns"><button style="background:#854F0B;color:#fff;border:none;" onclick="adminEdoSaveChange(' + id + ')">Save change</button>'
+      + '<button style="background:transparent;color:var(--text2);border:1px solid var(--border);" onclick="adminEdoShowChange(' + id + ')">Cancel</button></div>'
+      + '</div>';
+  }
+  function adminEdoMode(id) {
+    var mode = (document.querySelector('input[name=edo-mode-' + id + ']:checked') || {}).value;
+    var mv = document.getElementById('edo-rad-move-' + id), cl = document.getElementById('edo-rad-clear-' + id);
+    if (mv) mv.classList.toggle('on', mode === 'move');
+    if (cl) cl.classList.toggle('on', mode === 'clear');
+  }
+  async function adminEdoSaveChange(id) {
+    var entry = edoCreditsById[id];
+    if (!entry) return;
+    var c = entry.credit, today = localDateStr();
+    var mode = (document.querySelector('input[name=edo-mode-' + id + ']:checked') || {}).value;
+    var date = (document.getElementById('edo-chg-date-' + id) || {}).value || '';
+    var useBy = (document.getElementById('edo-chg-useby-' + id) || {}).value || '';
+    var note = ((document.getElementById('edo-chg-note-' + id) || {}).value || '').trim();
+    if (mode === 'move') {
+      if (!date) { alert('Please choose the new date.'); return; }
+      if (date < today) { alert('Please pick today or a later date.'); return; }
+      if (date === c.redeemed_date) { alert('That’s the same date it already has.'); return; }
+      if (useBy && date > useBy) useBy = date; // the use-by date moves with it
+    } else if (useBy && useBy < today) {
+      alert('“Must be used by” has already passed, so ' + entry.name + ' couldn’t pick a day. Please set a later date, or leave it empty.');
+      return;
+    }
+    var user = JSON.parse(localStorage.getItem('mjm_user') || '{}');
+    var patch = {
+      redeemed_date: mode === 'move' ? date : null,
+      redeemed_at: mode === 'move' ? new Date().toISOString() : null,
+      hr_changed_at: new Date().toISOString(),
+      hr_changed_by: user.name || 'HR',
+      hr_change_from: c.redeemed_date,
+      hr_change_to: mode === 'move' ? date : null,
+      hr_change_note: note || null,
+      hr_change_notified_at: null // the reminder function tells the staff member
+    };
+    if ((useBy || null) !== (c.expires_at || null)) { patch.expires_at = useBy || null; patch.expiry_notified_at = null; }
+    try {
+      var updated = await sbFetch('PATCH', '/rest/v1/event_day_off_credits?id=eq.' + id, patch);
+      if (!updated || !updated.length) throw new Error('not saved');
+      loadEventDayOffCredits();
+      if (typeof loadAdminLeaveDuty === 'function') loadAdminLeaveDuty();
+    } catch (e) {
+      alert(/PGRST204|42703|column/i.test(String(e && e.message))
+        ? 'Changing the date isn’t switched on yet.\n\nPlease run docs/event-day-off-notify.sql in Supabase first.'
+        : 'Could not save the change. Please try again.');
+    }
   }
 
   async function revokeEventDayOff(id) {
