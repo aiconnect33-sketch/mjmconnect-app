@@ -119,12 +119,17 @@ where MJMConnect notifications are on:
 
   None are sent when there's no use-by date. The final reminder needs the
   `expiry_final_notified_at` column (in `docs/event-day-off-notify.sql`).
+- **9:00 AM, 2 days before the day they picked:** *"📅 Reminder: your Event
+  Day Off is on Tue 8 Dec. Enjoy your day off! Need a different day? You
+  can change it until Mon 7 Dec."* Only if the day was picked at least 3
+  days ahead. If the date is changed (by them or by HR), the reminder
+  follows the new date. Needs the `day_reminded_for` column.
 
 Tapping any of them opens Time Off → 🏆 Event Day Off with that credit
 highlighted.
 
 To check: the reply in `net._http_response` (see "Test it") now also shows
-`edoGranted`, `edoMoved` and `edoExpiring`. If it shows an `edoError`, the
+`edoGranted`, `edoMoved`, `edoExpiring` and `edoComingUp`. If it shows an `edoError`, the
 SQL in step 1 hasn't been run yet (work outing reminders keep working
 either way).
 
@@ -152,7 +157,10 @@ either way).
 //      expires in 3 days" -- from 9:00 AM Malaysia time, while no day has
 //      been picked yet. Each sent once (expiry_notified_at /
 //      expiry_final_notified_at, both cleared when the use-by date changes).
-//   Steps 4-6 run in their own try, so a problem there (e.g. that SQL not
+//   7. "Reminder: your Event Day Off is on Tue 8 Dec" -- 9:00 AM, 2 days
+//      before the picked day (if it was picked at least 3 days ahead).
+//      Follows the date if it's changed (day_reminded_for).
+//   Steps 4-7 run in their own try, so a problem there (e.g. that SQL not
 //   run yet) never stops the work-outing steps.
 // Every step is idempotent -- each row is claimed with a conditional PATCH
 // before sending -- so an extra or overlapping call never sends twice. That's
@@ -365,6 +373,7 @@ const EDO_TTL = 24 * 60 * 60; // still worth showing hours later (phone off over
 const EDO_FIRST_DAYS = 10;   // first reminder: 10 days before "Must be used by"
 const EDO_FINAL_DAYS = 3;    // final reminder: 3 days before
 const EDO_REMIND_HOUR = 9;    // 9:00 AM Malaysia time
+const EDO_DAY_BEFORE = 2;    // "your Event Day Off is on …": 2 days before the picked day
 
 async function eventDayOffSteps(now: Date, result: Record<string, number>) {
   const sel = '&select=id,staff_email,reason,expires_at,redeemed_date,created_at,hr_change_from,hr_change_to';
@@ -426,6 +435,30 @@ async function eventDayOffSteps(now: Date, result: Record<string, number>) {
         }, EDO_TTL);
       }
     }
+
+    // 7. The picked day off is coming up: 2 days before (or the day before,
+    //    if a run was missed). Only if it was picked at least 3 days ahead.
+    //    day_reminded_for holds the date reminded about, so when the date
+    //    changes (by the staff member or HR) the new one is reminded again.
+    const coming: (Credit & { redeemed_at: string | null; day_reminded_for: string | null })[] = await rest('GET',
+      'event_day_off_credits?redeemed_date=gte.' + addDays(today, 1) + '&redeemed_date=lte.' + addDays(today, EDO_DAY_BEFORE)
+      + '&select=id,staff_email,reason,redeemed_date,redeemed_at,day_reminded_for') || [];
+    for (const c of coming) {
+      const day = c.redeemed_date!;
+      if (c.day_reminded_for === day) continue;
+      if (c.redeemed_at && daysBetween(myDateOf(c.redeemed_at), day) < EDO_DAY_BEFORE + 1) continue;
+      const claimed = await rest('PATCH', 'event_day_off_credits?id=eq.' + c.id + '&redeemed_date=eq.' + day
+        + '&or=(day_reminded_for.is.null,day_reminded_for.neq.' + day + ')', { day_reminded_for: day });
+      if (!claimed || !claimed.length || !c.staff_email) continue;
+      result.edoComingUp++;
+      const left = daysBetween(today, day);
+      result.sent += await pushTo(c.staff_email, {
+        title: '📅 Reminder: your Event Day Off is ' + (left === 1 ? 'tomorrow, ' : 'on ') + dayLabel(day),
+        body: short(c.reason, 70) + '. Enjoy your day off! Need a different day? '
+          + (left === 1 ? 'You can still change it today.' : 'You can change it until ' + dayLabel(addDays(day, -1)) + '.'),
+        url: './?open=edo&credit=' + c.id, tag: 'edo-day-' + c.id,
+      }, EDO_TTL);
+    }
   }
 }
 
@@ -435,7 +468,7 @@ Deno.serve(async (req) => {
   const nowIso = encodeURIComponent(now.toISOString());
   const lateIso = encodeURIComponent(new Date(now.getTime() - LATE_LIMIT_MS).toISOString());
   const open = 'time_in=is.null&entry_type=neq.voided';
-  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, sent: 0 };
+  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, sent: 0 };
   let edoError = '';
 
   try {
@@ -482,7 +515,7 @@ Deno.serve(async (req) => {
       if (done && done.length) result.closed++;
     }
 
-    // 4-6. Event Day Off.
+    // 4-7. Event Day Off.
     try { await eventDayOffSteps(now, result); } catch (e) { edoError = String(e); }
 
     return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
