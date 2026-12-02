@@ -6,15 +6,17 @@
 --
 -- Notifications (only to the staff member the credit belongs to):
 --   1. "🏆 You've been given an Event Day Off" -- when HR grants it.
---   2. "⏳ Your Event Day Off expires in 7 days" -- 9:00 AM Malaysia time,
---      7 days before "Must be used by", only if no day has been picked.
+--   2. "⏳ Your Event Day Off expires in 10 days", then "⏳ Final reminder:
+--      ... expires in 3 days" -- 9:00 AM Malaysia time, only while no day
+--      has been picked.
 --   3. "📅 Your Event Day Off was moved" -- when HR changes the date.
 --
 -- Until this has been run, granting and picking a date keep working as
 -- before; only HR's "Change date" says it isn't switched on yet.
 
 alter table event_day_off_credits add column if not exists granted_notified_at timestamptz;   -- "you've been given" sent
-alter table event_day_off_credits add column if not exists expiry_notified_at timestamptz;    -- "expires in 7 days" sent (cleared when the use-by date changes)
+alter table event_day_off_credits add column if not exists expiry_notified_at timestamptz;    -- "expires in 10 days" sent (cleared when the use-by date changes)
+alter table event_day_off_credits add column if not exists expiry_final_notified_at timestamptz; -- "final reminder: expires in 3 days" sent (same)
 alter table event_day_off_credits add column if not exists hr_changed_at timestamptz;         -- last date change made by HR
 alter table event_day_off_credits add column if not exists hr_changed_by text;
 alter table event_day_off_credits add column if not exists hr_change_from date;               -- the date before HR changed it

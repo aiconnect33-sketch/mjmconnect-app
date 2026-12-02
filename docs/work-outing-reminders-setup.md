@@ -27,7 +27,8 @@ announcements). Nothing goes to HR.
 
 The same function also sends the **Event Day Off** notifications (see
 "Event Day Off notifications" below): "You've been given an Event Day Off",
-"Your Event Day Off was moved" (HR changed the date) and "expires in 7 days".
+"Your Event Day Off was moved" (HR changed the date) and the two "expires
+soon" reminders (10 days and 3 days before "Must be used by").
 
 A small timed job (pg_cron) calls the `work-outing-reminders` Edge Function
 every minute. Each call only sends what's due and marks it as sent, so
@@ -109,10 +110,15 @@ where MJMConnect notifications are on:
   Event Day Off was moved. HR changed it from Sat 28 Nov to Fri 4 Dec."*,
   or, if HR let them pick again, *"📅 Pick a new day for your Event Day
   Off."*
-- **9:00 AM, 7 days before "Must be used by"**, only if no day has been
-  picked yet: *"⏳ Your Event Day Off expires in 7 days."* Not sent when
-  there's no use-by date, or when it was granted less than 7 days before
-  that date.
+- **Two reminders before "Must be used by"**, at 9:00 AM, only while no
+  day has been picked yet:
+  - **10 days before:** *"⏳ Your Event Day Off expires in 10 days."*
+    (skipped if it was granted less than 10 days before that date);
+  - **3 days before:** *"⏳ Final reminder: your Event Day Off expires in 3
+    days."* (skipped if it was granted 3 days or less before that date).
+
+  None are sent when there's no use-by date. The final reminder needs the
+  `expiry_final_notified_at` column (in `docs/event-day-off-notify.sql`).
 
 Tapping any of them opens Time Off → 🏆 Event Day Off with that credit
 highlighted.
@@ -142,9 +148,10 @@ either way).
 // Event Day Off (docs/event-day-off-notify.sql), only to that staff member:
 //   4. "You've been given an Event Day Off" -- once, right after HR grants it.
 //   5. "Your Event Day Off was moved" -- once per date change made by HR.
-//   6. "Your Event Day Off expires in 7 days" -- once, from 9:00 AM Malaysia
-//      time, 7 days before "Must be used by", if no day has been picked yet
-//      (and only if it was granted at least 7 days before that date).
+//   6. "Your Event Day Off expires in 10 days", then "Final reminder: ...
+//      expires in 3 days" -- from 9:00 AM Malaysia time, while no day has
+//      been picked yet. Each sent once (expiry_notified_at /
+//      expiry_final_notified_at, both cleared when the use-by date changes).
 //   Steps 4-6 run in their own try, so a problem there (e.g. that SQL not
 //   run yet) never stops the work-outing steps.
 // Every step is idempotent -- each row is claimed with a conditional PATCH
@@ -355,7 +362,8 @@ function dayLabel(ymd: string, withYear = false): string {
 }
 
 const EDO_TTL = 24 * 60 * 60; // still worth showing hours later (phone off overnight)
-const EDO_REMIND_DAYS = 7;
+const EDO_FIRST_DAYS = 10;   // first reminder: 10 days before "Must be used by"
+const EDO_FINAL_DAYS = 3;    // final reminder: 3 days before
 const EDO_REMIND_HOUR = 9;    // 9:00 AM Malaysia time
 
 async function eventDayOffSteps(now: Date, result: Record<string, number>) {
@@ -388,25 +396,35 @@ async function eventDayOffSteps(now: Date, result: Record<string, number>) {
       EDO_TTL);
   }
 
-  // 6. "Must be used by" is 7 days away (or less, if a run was missed), no
-  //    day picked yet. From 9:00 AM Malaysia time.
+  // 6. Reminders before "Must be used by", while no day has been picked.
+  //    From 9:00 AM Malaysia time:
+  //    - first: 10 days before (sent while 4-10 days are left, so a missed
+  //      run still catches up), only if granted at least 10 days before;
+  //    - final: 3 days before (sent while 0-3 days are left), only if granted
+  //      more than 3 days before (otherwise "given" was just sent).
   const today = myToday(now);
   const myHour = new Date(now.getTime() + MY_OFFSET_MS).getUTCHours();
   if (myHour >= EDO_REMIND_HOUR) {
-    const due: Credit[] = await rest('GET', 'event_day_off_credits?redeemed_date=is.null&expiry_notified_at=is.null'
-      + '&expires_at=gte.' + today + '&expires_at=lte.' + addDays(today, EDO_REMIND_DAYS) + sel) || [];
-    for (const c of due) {
-      // Granted less than 7 days before it expires: the "given" one is enough.
-      if (daysBetween(myDateOf(c.created_at), c.expires_at!) < EDO_REMIND_DAYS) continue;
-      const claimed = await rest('PATCH', 'event_day_off_credits?id=eq.' + c.id + '&expiry_notified_at=is.null&redeemed_date=is.null', { expiry_notified_at: now.toISOString() });
-      if (!claimed || !claimed.length || !c.staff_email) continue;
-      result.edoExpiring++;
-      const left = daysBetween(today, c.expires_at!);
-      result.sent += await pushTo(c.staff_email, {
-        title: '⏳ Your Event Day Off expires ' + (left <= 0 ? 'today' : left === 1 ? 'tomorrow' : 'in ' + left + ' days'),
-        body: short(c.reason, 60) + ': pick a day off on or before ' + dayLabel(c.expires_at!) + ', or it can’t be used. Tap to choose your day.',
-        url: './?open=edo&credit=' + c.id, tag: 'edo-expiry-' + c.id,
-      }, EDO_TTL);
+    const reminders = [
+      { col: 'expiry_notified_at', from: EDO_FINAL_DAYS + 1, to: EDO_FIRST_DAYS, minNotice: EDO_FIRST_DAYS, final: false },
+      { col: 'expiry_final_notified_at', from: 0, to: EDO_FINAL_DAYS, minNotice: EDO_FINAL_DAYS + 1, final: true },
+    ];
+    for (const rm of reminders) {
+      const due: Credit[] = await rest('GET', 'event_day_off_credits?redeemed_date=is.null&' + rm.col + '=is.null'
+        + '&expires_at=gte.' + addDays(today, rm.from) + '&expires_at=lte.' + addDays(today, rm.to) + sel) || [];
+      for (const c of due) {
+        if (daysBetween(myDateOf(c.created_at), c.expires_at!) < rm.minNotice) continue;
+        const claimed = await rest('PATCH', 'event_day_off_credits?id=eq.' + c.id + '&' + rm.col + '=is.null&redeemed_date=is.null', { [rm.col]: now.toISOString() });
+        if (!claimed || !claimed.length || !c.staff_email) continue;
+        result.edoExpiring++;
+        const left = daysBetween(today, c.expires_at!);
+        const when = left <= 0 ? 'today' : left === 1 ? 'tomorrow' : 'in ' + left + ' days';
+        result.sent += await pushTo(c.staff_email, {
+          title: rm.final ? '⏳ Final reminder: your Event Day Off expires ' + when : '⏳ Your Event Day Off expires ' + when,
+          body: short(c.reason, 60) + ': pick a day off on or before ' + dayLabel(c.expires_at!) + ', or it can’t be used. Tap to choose your day.',
+          url: './?open=edo&credit=' + c.id, tag: 'edo-expiry-' + c.id,
+        }, EDO_TTL);
+      }
     }
   }
 }
