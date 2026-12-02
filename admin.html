@@ -7788,9 +7788,19 @@ html, body {
       hr_change_note: note || null,
       hr_change_notified_at: null // the reminder function tells the staff member
     };
-    if ((useBy || null) !== (c.expires_at || null)) { patch.expires_at = useBy || null; patch.expiry_notified_at = null; }
+    // New use-by date: both "expires soon" reminders (10 days, 3 days) apply again.
+    if ((useBy || null) !== (c.expires_at || null)) { patch.expires_at = useBy || null; patch.expiry_notified_at = null; patch.expiry_final_notified_at = null; }
     try {
-      var updated = await sbFetch('PATCH', '/rest/v1/event_day_off_credits?id=eq.' + id, patch);
+      var updated;
+      try {
+        updated = await sbFetch('PATCH', '/rest/v1/event_day_off_credits?id=eq.' + id, patch);
+      } catch (e1) {
+        // expiry_final_notified_at is newer than the other columns: still
+        // save the change if only that one hasn't been added yet.
+        if (!('expiry_final_notified_at' in patch) || !/expiry_final_notified_at/.test(String(e1 && e1.message))) throw e1;
+        delete patch.expiry_final_notified_at;
+        updated = await sbFetch('PATCH', '/rest/v1/event_day_off_credits?id=eq.' + id, patch);
+      }
       if (!updated || !updated.length) throw new Error('not saved');
       loadEventDayOffCredits();
       if (typeof loadAdminLeaveDuty === 'function') loadAdminLeaveDuty();

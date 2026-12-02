@@ -294,7 +294,7 @@ var timeoffCreditsState = { mine: [], highlight: null, openPending: false };
 
 // ── opened from an Event Day Off notification (?open=edo&credit=ID) ──
 // Sent by the work-outing-reminders Edge Function ("You've been given…",
-// "was moved", "expires in 7 days"). Goes to Time Off → 🏆 Event Day Off
+// "was moved", "expires in 10 / 3 days"). Goes to Time Off → 🏆 Event Day Off
 // with that credit highlighted.
 (function () {
   var m = /[?&]open=edo\b/.exec(window.location.search);
@@ -358,10 +358,11 @@ function renderTimeOffCredits() {
     } else {
       var expiryNote = c.expires_at ? ('use by ' + new Date(c.expires_at + 'T00:00:00').toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })) : 'no expiry';
       html += '<div class="to-reward-footer" style="border-top:none;margin-top:0;padding-top:0;"><span>Granted by ' + escHtml(c.granted_by || 'HR') + ' · ' + expiryNote + '</span></div>';
-      // Last week before "use by": a countdown, so it stands out.
+      // Last 10 days before "use by" (from the first reminder): a
+      // countdown, so it stands out.
       if (c.expires_at) {
         var left = timeoffDaysFrom(today, c.expires_at);
-        if (left >= 0 && left <= 7) html += '<div><span class="to-credit-soon">⏳ ' + (left === 0 ? 'Last day to use' : left === 1 ? '1 day left to use' : left + ' days left to use') + '</span></div>';
+        if (left >= 0 && left <= 10) html += '<div><span class="to-credit-soon">⏳ ' + (left === 0 ? 'Last day to use' : left === 1 ? '1 day left to use' : left + ' days left to use') + '</span></div>';
       }
     }
     if (canEdit) {
