@@ -1,0 +1,470 @@
+// ── Attendance: Clock In / Out by phone location ──
+// The round button in the middle of the bottom bar (staff app and admin
+// page). Shown only to the people attendance_settings says (Off / Testers
+// only / Everyone; see docs/attendance-schema.sql and the admin page →
+// Attendance → Settings).
+//
+// Rules (agreed in the design mocks):
+//  * The location is read only when the button is tapped. Only the distance
+//    from the office pin and the reading's accuracy are stored.
+//  * Clock In, I'm back and Back from lunch NEED the office: within
+//    radius_m of the pin with a reading accurate to accuracy_m. Otherwise
+//    they're blocked: Try again, and after 2 tries "Ask HR to confirm"
+//    (saved as pending; the day carries on).
+//  * Leaving the office, switching while out (to lunch / work / personal)
+//    and clocking out from outside are allowed: the location is recorded,
+//    a reason is asked where it matters, and HR sees it flagged.
+//  * Hours: Mon–Fri 8:00 AM – 4:30 PM, lunch up to 1½ h starting between
+//    11:00 AM and 2:00 PM; Saturday 8:00 AM – 12:00 PM, no lunch.
+//  * Going out for work / personal uses the existing Time Off screens
+//    (js/work-outings.js, Time Off); this only records where it started
+//    and lets "I'm back" end them with a location check.
+(function () {
+  var ATT = { settings: null, me: null, events: [], openWork: null, openPersonal: null, state: 'hidden', tries: {}, busy: false, timer: null };
+  window.ATT = ATT;
+  var LUNCH_MIN = 90, LUNCH_FROM = 11 * 60, LUNCH_TO = 14 * 60;
+
+  // ── small helpers ──
+  function me() { try { return JSON.parse(localStorage.getItem('mjm_user') || '{}') || {}; } catch (e) { return {}; } }
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function clock(d) { d = new Date(d); var h = d.getHours(), m = d.getMinutes(); return (h % 12 || 12) + ':' + pad(m) + ' ' + (h >= 12 ? 'PM' : 'AM'); }
+  function shortClock(d) { d = new Date(d); return (d.getHours() % 12 || 12) + ':' + pad(d.getMinutes()); }
+  function dur(min) { min = Math.max(0, Math.round(min)); var h = Math.floor(min / 60), m = min % 60; return h ? h + 'h' + (m ? ' ' + pad(m) + 'm' : '') : m + ' min'; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function minsOfDay(d) { d = d || new Date(); return d.getHours() * 60 + d.getMinutes(); }
+  function isSaturday(d) { return (d || new Date()).getDay() === 6; }
+  function isAdminPage() { return !!document.getElementById('screen-timeoffreport'); }
+  async function req(method, path, body) {
+    var res = await fetch(SURL + '/rest/v1/' + path, {
+      method: method,
+      headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY, 'Content-Type': 'application/json', 'Prefer': 'return=representation' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    var text = await res.text();
+    var data = null; try { data = text ? JSON.parse(text) : null; } catch (e) {}
+    if (!res.ok) { var err = new Error((data && data.message) || ('HTTP ' + res.status)); err.code = data && data.code; throw err; }
+    return data;
+  }
+
+  // ── location ──
+  function locate(timeoutMs) {
+    return new Promise(function (resolve) {
+      if (!navigator.geolocation) return resolve({ error: 'unsupported' });
+      navigator.geolocation.getCurrentPosition(function (p) {
+        resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy || 9999) });
+      }, function (e) { resolve({ error: e && e.code === 1 ? 'denied' : 'unavailable' }); },
+      { enableHighAccuracy: true, timeout: timeoutMs || 15000, maximumAge: 0 });
+    });
+  }
+  function distanceM(lat1, lng1, lat2, lng2) {
+    var R = 6371000, toR = Math.PI / 180;
+    var dLat = (lat2 - lat1) * toR, dLng = (lng2 - lng1) * toR;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * toR) * Math.cos(lat2 * toR) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return Math.round(2 * R * Math.asin(Math.sqrt(a)));
+  }
+  // → { location: office|outside|unclear|unknown, distance_m, accuracy_m, error }
+  async function checkLocation(timeoutMs) {
+    var s = ATT.settings || {};
+    var r = await locate(timeoutMs);
+    if (r.error || s.office_lat == null || s.office_lng == null) return { location: 'unknown', distance_m: null, accuracy_m: null, error: r.error || 'no-office' };
+    var d = distanceM(r.lat, r.lng, s.office_lat, s.office_lng);
+    var radius = s.radius_m || 30, accLimit = s.accuracy_m || 30;
+    var loc = d <= radius && r.acc <= accLimit ? 'office' : (d - r.acc > radius ? 'outside' : 'unclear');
+    return { location: loc, distance_m: d, accuracy_m: r.acc };
+  }
+  window.attDistanceM = distanceM;
+  window.attLocate = locate;
+
+  // ── load + state ──
+  function visibleFor(s, email) {
+    if (!s || !email) return false;
+    if (s.status === 'everyone') return true;
+    if (s.status === 'testers') return (s.testers || []).map(function (e) { return String(e).toLowerCase(); }).indexOf(email.toLowerCase()) !== -1;
+    return false;
+  }
+  function todayRange() {
+    var a = new Date(); a.setHours(0, 0, 0, 0);
+    var b = new Date(a); b.setDate(b.getDate() + 1);
+    return [a.toISOString(), b.toISOString()];
+  }
+  async function load() {
+    var u = me();
+    ATT.me = u;
+    try {
+      var rows = await req('GET', 'attendance_settings?id=eq.1');
+      ATT.settings = rows && rows[0] || null;
+    } catch (e) { ATT.settings = null; } // table not created yet: stay hidden
+    if (!visibleFor(ATT.settings, u.email)) { ATT.state = 'hidden'; render(); return; }
+    var r = todayRange();
+    try {
+      ATT.events = (await req('GET', 'attendance_events?staff_email=eq.' + encodeURIComponent(u.email.toLowerCase()) + '&at=gte.' + encodeURIComponent(r[0]) + '&at=lt.' + encodeURIComponent(r[1]) + '&order=at.asc')) || [];
+    } catch (e) { ATT.events = []; }
+    try { ATT.openWork = typeof woMyOpenOuting === 'function' ? await woMyOpenOuting(u.email) : null; } catch (e) { ATT.openWork = null; }
+    try {
+      var p = await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.desc&limit=1');
+      ATT.openPersonal = p && p[0] || null;
+    } catch (e) { ATT.openPersonal = null; }
+    computeState();
+    render();
+  }
+  function live() { return ATT.events.filter(function (e) { return e.status !== 'rejected'; }); }
+  function last(kinds) { var l = live().filter(function (e) { return kinds.indexOf(e.kind) !== -1; }); return l.length ? l[l.length - 1] : null; }
+  function lunchOut() { return last(['lunch_out', 'switch_lunch']); }
+  function lunchTakenToday() { return !!lunchOut(); }
+  function onLunch() { var o = lunchOut(), b = last(['lunch_back']); return o && (!b || new Date(b.at) < new Date(o.at)); }
+  function computeState() {
+    var inE = last(['clock_in']), outE = last(['clock_out']);
+    if (!inE) ATT.state = 'not_in';
+    else if (outE && new Date(outE.at) >= new Date(inE.at)) ATT.state = 'done';
+    else if (onLunch()) ATT.state = 'lunch';
+    else if (ATT.openWork || ATT.openPersonal) ATT.state = 'out';
+    else ATT.state = 'in';
+  }
+  function lunchAllowedNow() {
+    var n = new Date(), m = minsOfDay(n);
+    return !isSaturday(n) && n.getDay() !== 0 && m >= LUNCH_FROM && m < LUNCH_TO && !lunchTakenToday();
+  }
+  function lunchLeftMin() { var o = lunchOut(); return o ? LUNCH_MIN - (Date.now() - new Date(o.at).getTime()) / 60000 : LUNCH_MIN; }
+
+  // ── writing events ──
+  async function record(kind, loc, extra) {
+    var u = ATT.me || me();
+    var body = Object.assign({
+      staff_email: (u.email || '').toLowerCase(), staff_name: u.name || u.email, kind: kind, at: new Date().toISOString(),
+      location: loc ? loc.location : 'not_checked', distance_m: loc ? loc.distance_m : null, accuracy_m: loc ? loc.accuracy_m : null,
+      trial: !ATT.settings || ATT.settings.status !== 'everyone'
+    }, extra || {});
+    var rows = await req('POST', 'attendance_events', body);
+    var row = rows && rows[0] || body;
+    ATT.events.push(row);
+    return row;
+  }
+
+  // ── UI: styles ──
+  var CSS = ''
+    + '.att-slot{position:relative;width:84px;flex-shrink:0}'
+    + 'body.att-on .screen-body{padding-bottom:64px}'
+    + '.att-fab.att-ringfab{top:-56px}'
+    + '.att-fab{position:absolute;left:50%;top:-44px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;cursor:pointer;-webkit-tap-highlight-color:transparent;z-index:5}'
+    + '.att-o{width:66px;height:66px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-size:24px;border:4px solid #fff;box-sizing:border-box}'
+    + '.att-lb{margin-top:2px;font-size:10.5px;font-weight:800;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);white-space:nowrap}'
+    + '.att-tm{position:absolute;top:-15px;font-size:9.5px;font-weight:800;background:#fff;color:#0E3B33;border-radius:9px;padding:2px 7px;box-shadow:0 2px 6px rgba(0,0,0,.12);white-space:nowrap;z-index:2}'
+    + '.att-g-in{background:linear-gradient(145deg,#2BC48A,#13875F);box-shadow:0 0 0 6px rgba(43,196,138,.25),0 10px 22px rgba(19,135,95,.45)}'
+    + '.att-g-out{background:linear-gradient(145deg,#F07167,#C0392B);box-shadow:0 0 0 6px rgba(240,113,103,.22),0 10px 22px rgba(192,57,43,.4)}'
+    + '.att-g-back{background:linear-gradient(145deg,#4C9BE8,#1F63B0);box-shadow:0 0 0 6px rgba(76,155,232,.25),0 10px 22px rgba(31,99,176,.4)}'
+    + '.att-g-done{background:linear-gradient(145deg,#B9C6C0,#8FA39A);box-shadow:0 6px 14px rgba(0,0,0,.15)}'
+    + '.att-ring{width:76px;height:76px;border-radius:50%;background:#fff;box-shadow:0 8px 20px rgba(0,0,0,.18);display:flex;align-items:center;justify-content:center;position:relative}'
+    + '.att-ring .rg{position:absolute;inset:4px;border-radius:50%}'
+    + '.att-ring .in{position:relative;width:56px;height:56px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;font-size:9.5px;font-weight:800;line-height:1.1;text-align:center}'
+    + '.att-ring .in i{font-style:normal;font-size:16px;margin-bottom:1px}'
+    + '.att-lunch{background:linear-gradient(145deg,#F4B740,#D88A0F)}.att-red{background:linear-gradient(145deg,#F07167,#C0392B)}'
+    + '.att-ov{position:fixed;inset:0;background:rgba(17,28,24,.4);z-index:10001;display:flex;align-items:flex-end;justify-content:center}'
+    + '.att-sh{width:100%;max-width:440px;max-height:88vh;overflow:auto;background:#fff;border-radius:20px 20px 0 0;padding:14px 16px calc(18px + env(safe-area-inset-bottom));box-sizing:border-box;font-family:inherit;color:#111C18}'
+    + '@media (min-width:700px){.att-ov{align-items:center}.att-sh{border-radius:20px}}'
+    + '.att-sh h4{margin:2px 0 4px;font-size:15px;font-weight:800}.att-sh p{margin:0 0 12px;font-size:12px;color:#5F6F69;line-height:1.5}'
+    + '.att-opt{display:flex;gap:10px;align-items:center;border:1.5px solid #D5DEDA;border-radius:13px;padding:11px 12px;margin-bottom:8px;cursor:pointer;background:#fff;width:100%;text-align:left;font-family:inherit;color:inherit;box-sizing:border-box}'
+    + '.att-opt .ic{width:32px;height:32px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:16px;flex-shrink:0;background:#EEF2F0}'
+    + '.att-opt b{font-size:13px;display:block}.att-opt span{font-size:11px;color:#70827D;display:block;margin-top:1px;line-height:1.4}'
+    + '.att-opt[disabled]{opacity:.45;cursor:default}'
+    + '.att-btn{display:block;width:100%;border:none;border-radius:12px;padding:12px;font-size:14px;font-weight:700;font-family:inherit;cursor:pointer;background:#0F6E5C;color:#fff;margin-top:4px}'
+    + '.att-btn.ghost{background:#fff;color:#5F6F69;border:1px solid #D5DEDA}.att-btn.amber{background:#854F0B}'
+    + '.att-res{display:flex;gap:10px;align-items:center;border-radius:14px;padding:12px;margin-bottom:12px}'
+    + '.att-res .big{width:38px;height:38px;border-radius:50%;color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}'
+    + '.att-res b{display:block;font-size:13.5px}.att-res span{font-size:11.5px}'
+    + '.att-res.ok{background:#E3F2EC}.att-res.ok .big{background:#0F6E5C}.att-res.ok b{color:#0E3B33}.att-res.ok span{color:#4B5A54}'
+    + '.att-res.bad{background:#FCEBEB}.att-res.bad .big{background:#A32D2D}.att-res.bad b{color:#7A1F1F}.att-res.bad span{color:#8A4B4B}'
+    + '.att-res.pend{background:#FFF6E5}.att-res.pend .big{background:#854F0B}.att-res.pend b{color:#5C3A08}.att-res.pend span{color:#854F0B}'
+    + '.att-tips{font-size:11.5px;line-height:1.55;color:#5F6F69;background:#F4F7F6;border-radius:11px;padding:9px 11px;margin-bottom:10px}'
+    + '.att-tries{display:flex;gap:5px;margin-bottom:10px}.att-tries i{flex:1;height:5px;border-radius:5px;background:#E6ECE9}.att-tries i.x{background:#D85A5A}'
+    + '.att-in{width:100%;box-sizing:border-box;border:1px solid #D5DEDA;border-radius:10px;padding:10px 11px;font-size:13px;font-family:inherit;margin:0 0 10px}'
+    + '.att-spin{width:42px;height:42px;border-radius:50%;border:4px solid #E3F2EC;border-top-color:#0F6E5C;margin:10px auto;animation:attSpin .8s linear infinite}@keyframes attSpin{to{transform:rotate(360deg)}}'
+    + '.att-card{background:#fff;border:1px solid #DCE6E0;border-radius:16px;padding:12px 14px;margin-bottom:10px}'
+    + '.att-card .t{font-size:13px;font-weight:800;color:#0E3B33}.att-card .s{font-size:11px;color:#70827D;margin-top:2px}'
+    + '.att-chip{display:inline-block;font-size:10.5px;font-weight:700;padding:3px 9px;border-radius:12px;white-space:nowrap}'
+    + '.att-c-ok{background:#E3F2EC;color:#0F6E5C}.att-c-amb{background:#FFF6E5;color:#854F0B}.att-c-no{background:#FCEBEB;color:#A32D2D}.att-c-grey{background:#EEF2F0;color:#70827D}.att-c-blue{background:#E8F2FC;color:#1F63B0}'
+    + '.att-line{display:flex;gap:8px;align-items:center;font-size:11.5px;padding:6px 0;border-top:1px solid #EEF2F0}.att-line:first-of-type{border-top:none}'
+    + '.att-line .tt{flex:0 0 62px;font-weight:800;color:#0E3B33}.att-line .ww{flex:1;min-width:0}'
+    + '.att-bar{height:7px;border-radius:7px;background:#EEF2F0;overflow:hidden;margin-top:8px}.att-bar i{display:block;height:100%;background:linear-gradient(90deg,#F4B740,#D88A0F)}';
+  function injectCss() {
+    if (document.getElementById('att-css')) return;
+    var st = document.createElement('style'); st.id = 'att-css'; st.textContent = CSS; document.head.appendChild(st);
+  }
+
+  // ── UI: the button ──
+  function slot() {
+    var bar = document.querySelector('.nav-bar');
+    if (!bar) return null;
+    var s = document.getElementById('att-slot');
+    if (!s) {
+      s = document.createElement('div'); s.id = 'att-slot'; s.className = 'att-slot';
+      var items = bar.querySelectorAll('.nav-item');
+      bar.insertBefore(s, items.length > 1 ? items[1] : null);
+    }
+    return s;
+  }
+  function soft(cls, icon, label, chip) {
+    return '<div class="att-fab" role="button" aria-label="' + esc(label) + '" onclick="attTap()">' + (chip ? '<div class="att-tm">' + esc(chip) + '</div>' : '')
+      + '<div class="att-o ' + cls + '">' + icon + '</div><div class="att-lb">' + esc(label) + '</div></div>';
+  }
+  function lunchRing() {
+    var left = lunchLeftMin(), used = Math.min(100, Math.max(2, Math.round((LUNCH_MIN - left) / LUNCH_MIN * 100)));
+    var over = left < 0, last5 = left >= 0 && left <= 5;
+    var col = over ? '#C0392B' : last5 ? '#E0662F' : '#F4B740';
+    var o = lunchOut(), backBy = new Date(new Date(o.at).getTime() + LUNCH_MIN * 60000);
+    var inner = over ? '+' + Math.ceil(-left) + 'm' : (left >= 60 ? Math.floor(left / 60) + 'h ' + pad(Math.floor(left % 60)) + 'm' : Math.ceil(left) + 'm') + '<br>left';
+    return '<div class="att-fab att-ringfab" role="button" aria-label="Back from lunch" onclick="attTap()"><div class="att-tm">' + (over ? 'Over 1½ h' : 'Back by ' + shortClock(backBy)) + '</div>'
+      + '<div class="att-ring"><div class="rg" style="background:conic-gradient(' + col + ' 0 ' + used + '%, #E6ECE9 ' + used + '% 100%);"></div>'
+      + '<div class="in ' + (over ? 'att-red' : 'att-lunch') + '"><i>🍽</i>' + inner + '</div></div><div class="att-lb">Back</div></div>';
+  }
+  function render() {
+    var s = slot();
+    var card = homeCard();
+    if (ATT.state === 'hidden') { if (s) s.remove(); if (card) card.remove(); document.body.classList.remove('att-on'); return; }
+    injectCss();
+    document.body.classList.add('att-on');
+    if (s) {
+      var inE = last(['clock_in']), pend = inE && inE.status === 'pending';
+      var html = '';
+      if (ATT.state === 'not_in') html = soft('att-g-in', '▶', 'Clock In', clock(new Date()));
+      else if (ATT.state === 'in') html = soft('att-g-out', '■', 'Clock Out', pend ? 'Pending' : 'In ' + shortClock(inE.at));
+      else if (ATT.state === 'out') { var o = ATT.openWork || ATT.openPersonal; html = soft('att-g-back', '↩', 'I’m Back', 'Out ' + dur((Date.now() - new Date(o.time_out).getTime()) / 60000)); }
+      else if (ATT.state === 'lunch') html = lunchRing();
+      else if (ATT.state === 'done') { var oe = last(['clock_out']); html = soft('att-g-done', '✓', 'Done', shortClock(inE.at) + ' – ' + shortClock(oe.at)); }
+      s.innerHTML = html;
+    }
+    renderHomeCard();
+    clearTimeout(ATT.timer);
+    ATT.timer = setTimeout(function () { if (ATT.state !== 'hidden') render(); }, 30000);
+  }
+  function homeCard() { return document.getElementById('att-home'); }
+  function renderHomeCard() {
+    var anchor = document.getElementById('home-timeoff-today') || document.getElementById('admin-timeoff-today');
+    if (!anchor) return;
+    var c = homeCard();
+    if (!c) { c = document.createElement('div'); c.id = 'att-home'; anchor.parentNode.insertBefore(c, anchor); }
+    var inE = last(['clock_in']);
+    var lines = live().map(function (e) {
+      var chip = e.location === 'office' ? '<span class="att-chip att-c-ok">📍 Office · ' + e.distance_m + ' m</span>'
+        : e.location === 'outside' ? '<span class="att-chip att-c-amb">📍 ' + fmtDist(e.distance_m) + (e.reason ? ' · ' + esc(e.reason) : '') + '</span>'
+        : e.location === 'not_checked' ? '<span class="att-chip att-c-grey">from outside</span>'
+        : '<span class="att-chip att-c-grey">? Location unknown</span>';
+      if (e.status === 'pending') chip = '<span class="att-chip att-c-amb">⏳ Waiting for HR</span>';
+      if (e.status === 'approved') chip = '<span class="att-chip att-c-ok">✓ Confirmed by HR</span>';
+      return '<div class="att-line"><span class="tt">' + clock(e.at) + '</span><span class="ww">' + esc(kindLabel(e)) + '</span>' + chip + '</div>';
+    }).join('');
+    var rejected = ATT.events.filter(function (e) { return e.status === 'rejected'; });
+    var head, chip;
+    if (ATT.state === 'not_in') { head = 'Not clocked in yet'; chip = '<span class="att-chip att-c-grey">' + (isSaturday() ? '8:00 AM – 12:00 PM' : '8:00 AM – 4:30 PM') + '</span>'; }
+    else if (ATT.state === 'lunch') { var left = lunchLeftMin(); head = '🍽 On lunch'; chip = '<span class="att-chip ' + (left < 0 ? 'att-c-no' : 'att-c-amb') + '">' + (left < 0 ? 'Over by ' + dur(-left) : dur(left) + ' left') + '</span>'; }
+    else if (ATT.state === 'out') { head = ATT.openWork ? '💼 Out for work' : '🚶 Personal time off'; chip = '<span class="att-chip att-c-blue">Out</span>'; }
+    else if (ATT.state === 'done') { head = 'Done for today'; chip = '<span class="att-chip att-c-grey">Done</span>'; }
+    else { head = 'Clocked in · ' + clock(inE.at); chip = inE.status === 'pending' ? '<span class="att-chip att-c-amb">Pending</span>' : '<span class="att-chip att-c-ok">✓ At work</span>'; }
+    var bar = ATT.state === 'lunch' ? '<div class="att-bar"><i style="width:' + Math.min(100, Math.round((LUNCH_MIN - lunchLeftMin()) / LUNCH_MIN * 100)) + '%"></i></div>' : '';
+    c.innerHTML = '<div class="att-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div><div class="t">' + head + '</div><div class="s">Attendance' + (ATT.settings && ATT.settings.status === 'testers' ? ' · trial' : '') + '</div></div>' + chip + '</div>'
+      + bar + (lines ? '<div style="margin-top:8px;">' + lines + '</div>' : '')
+      + (rejected.length ? '<div class="att-tips" style="margin:8px 0 0;background:#FCEBEB;color:#7A1F1F;">HR couldn’t confirm your ' + esc(kindLabel(rejected[0]).toLowerCase()) + ' at ' + clock(rejected[0].at) + '. Please speak to HR.</div>' : '')
+      + '</div>';
+  }
+  function fmtDist(m) { return m == null ? '?' : m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
+  function kindLabel(e) {
+    return { clock_in: 'Clocked in', clock_out: 'Clocked out', lunch_out: 'Out for lunch', lunch_back: 'Back from lunch', leave_work: 'Out for work', leave_personal: 'Personal time off', back: 'I’m back', switch_lunch: '→ Lunch', switch_work: '→ Out for work', switch_personal: '→ Personal time' }[e.kind] || e.kind;
+  }
+
+  // ── UI: sheets ──
+  function sheet(html) {
+    closeSheet();
+    injectCss();
+    var ov = document.createElement('div'); ov.className = 'att-ov'; ov.id = 'att-ov';
+    ov.innerHTML = '<div class="att-sh" role="dialog">' + html + '</div>';
+    ov.addEventListener('click', function (e) { if (e.target === ov && !ATT.busy) closeSheet(); });
+    document.body.appendChild(ov);
+    return ov;
+  }
+  function closeSheet() { var o = document.getElementById('att-ov'); if (o) o.remove(); }
+  window.attClose = closeSheet;
+  function checking(title) { sheet('<h4>' + esc(title) + '</h4><div class="att-spin"></div><p style="text-align:center;">Checking your location… (only now, not tracked)</p>'); }
+  function opt(icon, title, sub, onclick, disabled, bg) {
+    return '<button type="button" class="att-opt"' + (disabled ? ' disabled' : ' onclick="' + onclick + '"') + '><span class="ic"' + (bg ? ' style="background:' + bg + '"' : '') + '>' + icon + '</span><span><b>' + esc(title) + '</b>' + (sub ? '<span>' + esc(sub) + '</span>' : '') + '</span></button>';
+  }
+  function done(title, sub) {
+    sheet('<div class="att-res ok"><div class="big">✓</div><div><b>' + esc(title) + '</b><span>' + esc(sub || '') + '</span></div></div><button class="att-btn" onclick="attClose()">OK</button>');
+    setTimeout(function () { var o = document.getElementById('att-ov'); if (o && o.querySelector('.att-res.ok')) closeSheet(); }, 2500);
+  }
+  function locText(r) { return r.location === 'office' ? '📍 At office · ' + r.distance_m + ' m' : r.location === 'outside' ? '📍 ' + fmtDist(r.distance_m) + ' from the office' : r.distance_m != null ? '📍 About ' + fmtDist(r.distance_m) + ' away (± ' + r.accuracy_m + ' m)' : 'Location not available'; }
+
+  // ── the tap ──
+  window.attTap = function () {
+    if (ATT.busy) return;
+    if (ATT.state === 'not_in') return needOffice('clock_in', 'Clock In');
+    if (ATT.state === 'in') return goingOutSheet();
+    if (ATT.state === 'out') return whatNowSheet();
+    if (ATT.state === 'lunch') return needOffice('lunch_back', 'Back from lunch');
+    if (ATT.state === 'done') return sheet('<h4>Done for today</h4><p>Your day is recorded. See the Home card for the details.</p><button class="att-btn" onclick="attClose()">OK</button>');
+  };
+
+  // Clock In / I'm back / Back from lunch: the office is required.
+  async function needOffice(kind, title) {
+    ATT.busy = true;
+    checking(title);
+    var r = await checkLocation();
+    ATT.busy = false;
+    if (r.location === 'office') {
+      try {
+        await finishOffice(kind, r, { status: 'ok' });
+        ATT.tries[kind] = 0;
+        done(title + ' · ' + clock(new Date()), locText(r));
+      } catch (e) { sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
+      return;
+    }
+    ATT.tries[kind] = (ATT.tries[kind] || 0) + 1;
+    ATT.lastTries = (ATT.lastTries || []).concat([{ at: new Date().toISOString(), distance_m: r.distance_m, accuracy_m: r.accuracy_m, error: r.error || null }]).slice(-3);
+    var n = ATT.tries[kind];
+    var why = r.error === 'denied' ? 'Location is turned off for MJMConnect.' : r.error === 'no-office' ? 'The office location hasn’t been set yet (admin → Attendance → Settings).' : r.error ? 'The phone couldn’t get a location.' : locText(r);
+    var html = '<div class="att-res bad"><div class="big">✕</div><div><b>' + (n >= 2 ? 'Still can’t confirm your location' : 'Can’t confirm you’re at the office') + '</b><span>' + esc(why) + '</span></div></div>'
+      + '<div class="att-tries"><i class="x"></i><i' + (n >= 2 ? ' class="x"' : '') + '></i></div>';
+    if (n < 2) {
+      html += '<div class="att-tips"><b>Try this:</b> step near a window or the door · make sure <b>Precise location</b> is on for MJMConnect · wait a few seconds, then try again.</div>'
+        + '<button class="att-btn" onclick="attRetry(\'' + kind + '\',\'' + esc(title) + '\')">↻ Try again</button><button class="att-btn ghost" onclick="attClose()">Cancel</button>';
+    } else {
+      html += '<div style="font-size:13px;font-weight:800;margin:4px 0 8px;">I’m at the office: ask HR to confirm</div>'
+        + '<select class="att-in" id="att-hr-reason"><option>Phone can’t get my location</option><option>Location is off on my phone</option><option value="other">Other…</option></select>'
+        + '<input class="att-in" id="att-hr-other" placeholder="Reason" style="display:none;">'
+        + '<button class="att-btn amber" onclick="attAskHr(\'' + kind + '\',\'' + esc(title) + '\')">Send to HR · ' + esc(title.toLowerCase()) + ' ' + clock(new Date()) + '</button>'
+        + '<button class="att-btn ghost" onclick="attRetry(\'' + kind + '\',\'' + esc(title) + '\')">↻ Try once more</button>'
+        + '<div class="att-tips" style="margin-top:10px;"><b>iPhone:</b> Settings → Privacy &amp; Security → Location Services → Safari Websites → While Using + Precise Location on.<br><b>Android:</b> Settings → Location → App permissions → Chrome → Allow while using + Use precise location.</div>';
+    }
+    sheet(html);
+    var sel = document.getElementById('att-hr-reason');
+    if (sel) sel.onchange = function () { document.getElementById('att-hr-other').style.display = sel.value === 'other' ? 'block' : 'none'; };
+  }
+  window.attRetry = function (kind, title) { needOffice(kind, title); };
+  window.attAskHr = async function (kind, title) {
+    var sel = document.getElementById('att-hr-reason'), other = document.getElementById('att-hr-other');
+    var reason = sel.value === 'other' ? (other.value || '').trim() : sel.value;
+    if (!reason) { alert('Please give a reason.'); return; }
+    var lastTry = ATT.lastTries && ATT.lastTries[ATT.lastTries.length - 1] || {};
+    try {
+      await finishOffice(kind, { location: lastTry.error ? 'unknown' : 'unclear', distance_m: lastTry.distance_m, accuracy_m: lastTry.accuracy_m }, { status: 'pending', reason: reason, tries: ATT.lastTries || [] });
+      ATT.tries[kind] = 0; ATT.lastTries = [];
+      sheet('<div class="att-res pend"><div class="big">⏳</div><div><b>' + esc(title) + ' ' + clock(new Date()) + ' · waiting for HR</b><span>“' + esc(reason) + '”</span></div></div><p>You can carry on with your day. HR will confirm it.</p><button class="att-btn" onclick="attClose()">OK</button>');
+    } catch (e) { alert('Could not send to HR. Please try again.'); }
+  };
+  // Save the event, and for "I'm back" end the open outing too.
+  async function finishOffice(kind, r, extra) {
+    if (kind === 'back') {
+      var ok = await endOpenOuting();
+      if (!ok) throw new Error('outing not ended');
+    }
+    await record(kind, r, extra);
+    computeState(); render();
+  }
+  // Ends the open Out for Work / personal Time Off with the existing Time In
+  // (which asks for the optional remark and applies the Time Off limits).
+  async function endOpenOuting() {
+    var u = ATT.me || me();
+    if (ATT.openWork && typeof woTimeIn === 'function') {
+      await woTimeIn(ATT.openWork.id);
+      var still = typeof woMyOpenOuting === 'function' ? await woMyOpenOuting(u.email) : null;
+      if (still) return false;
+      ATT.openWork = null;
+    } else if (ATT.openPersonal) {
+      var fn = isAdminPage() ? window.adminTimeInNow : window.timeInNow;
+      if (typeof fn === 'function') await fn(ATT.openPersonal.id);
+      var p = await req('GET', 'time_off_records?id=eq.' + ATT.openPersonal.id + '&select=time_in');
+      if (!p || !p[0] || !p[0].time_in) return false;
+      ATT.openPersonal = null;
+    }
+    return true;
+  }
+
+  // In the office: what are you doing next?
+  function goingOutSheet() {
+    var sat = isSaturday(), lunchOk = lunchAllowedNow();
+    var lunchSub = sat ? 'No lunch break on Saturday' : lunchTakenToday() ? 'Already taken today' : minsOfDay() < LUNCH_FROM ? 'From 11:00 AM' : minsOfDay() >= LUNCH_TO ? 'Lunch window was 11:00 AM – 2:00 PM' : 'Up to 1½ hours';
+    sheet('<h4>Going out?</h4><p>Leaving is recorded with your location.</p>'
+      + opt('🍽', 'Lunch', lunchSub, 'attLeave(\'lunch_out\')', !lunchOk, '#FFF6E5')
+      + opt('💼', 'Out for work', 'Fill in where to & what for on the next screen', 'attLeave(\'leave_work\')', false, '#EEEDFE')
+      + opt('🚶', 'Personal time off', 'Counts in your 4 hours this month', 'attLeave(\'leave_personal\')', false)
+      + opt('🏠', 'Clock out for the day', '', 'attClockOut()', false, '#FCEBEB')
+      + '<button class="att-btn ghost" onclick="attClose()">Cancel</button>');
+  }
+  window.attLeave = async function (kind) {
+    ATT.busy = true; checking(kind === 'lunch_out' ? 'Out for lunch' : 'Going out');
+    var r = await checkLocation(10000);
+    ATT.busy = false;
+    try { await record(kind, r, r.location === 'office' ? {} : { reason: 'Left from outside the office' }); } catch (e) { alert('Could not save. Please try again.'); closeSheet(); return; }
+    computeState(); render();
+    if (kind === 'lunch_out') { done('Out for lunch · ' + clock(new Date()), 'Back by ' + clock(new Date(Date.now() + LUNCH_MIN * 60000))); return; }
+    closeSheet();
+    openTimeOff(kind === 'leave_work' ? 'work' : 'personal');
+  };
+  function openTimeOff(kindSide) {
+    if (isAdminPage()) { if (typeof switchTabByName === 'function') switchTabByName('timeoff'); }
+    else { if (typeof switchNav === 'function') switchNav('timeoff'); if (typeof loadTimeOff === 'function') loadTimeOff(); }
+    setTimeout(function () { if (typeof woSwitchKind === 'function') woSwitchKind(kindSide); }, 400);
+  }
+
+  // Out (work or personal): back, or switch from where you are.
+  function whatNowSheet() {
+    var onWork = !!ATT.openWork;
+    sheet('<h4>What now?</h4><p>Coming back to the office is checked by location. Switching what you’re doing can be done from anywhere.</p>'
+      + opt('✓', 'I’m back at the office', 'Location checked', 'attBack()', false, '#E3F2EC')
+      + opt('🍽', 'Going for lunch from here', lunchAllowedNow() ? 'Lunch 1½ hours starts now' : (isSaturday() ? 'No lunch break on Saturday' : lunchTakenToday() ? 'Already taken today' : 'Only between 11:00 AM and 2:00 PM'), 'attSwitch(\'switch_lunch\')', !lunchAllowedNow(), '#FFF6E5')
+      + (onWork ? opt('🚶', 'Continue with personal time', 'Only this part counts in your 4 hours', 'attSwitch(\'switch_personal\')', false)
+                : opt('💼', 'Switch to work from here', 'Needs where to & what for · HR will see it', 'attSwitchWork()', false, '#EEEDFE'))
+      + opt('🏠', 'Clock out from here', 'End of day outside, e.g. estate trip', 'attClockOut()', false, '#FCEBEB')
+      + '<button class="att-btn ghost" onclick="attClose()">Cancel</button>');
+  }
+  window.attBack = function () { needOffice('back', 'I’m back'); };
+  window.attSwitch = async function (kind, purpose) {
+    ATT.busy = true; checking('Switching');
+    var r = await checkLocation(8000); // recorded, never blocks
+    ATT.busy = false; closeSheet();
+    var ok = await endOpenOuting();
+    if (!ok) return;
+    try { await record(kind, r, purpose ? { purpose: purpose } : {}); } catch (e) { alert('Could not save. Please try again.'); return; }
+    computeState(); render();
+    if (kind === 'switch_lunch') done('On lunch since ' + clock(new Date()), 'Back by ' + clock(new Date(Date.now() + LUNCH_MIN * 60000)));
+    else openTimeOff(kind === 'switch_work' ? 'work' : 'personal');
+  };
+  window.attSwitchWork = function () {
+    sheet('<h4>Switch to work from here</h4><p>Where to &amp; what for? Your personal time ends now. HR will see this switch with your location.</p>'
+      + '<input class="att-in" id="att-purpose" maxlength="200" placeholder="e.g. Public Bank — company deposit">'
+      + '<button class="att-btn" onclick="var v=document.getElementById(\'att-purpose\').value.trim(); if(!v){alert(\'Please say where to and what for.\');return;} attSwitch(\'switch_work\', v)">Switch to work</button>'
+      + '<button class="att-btn ghost" onclick="attClose()">Cancel</button>');
+  };
+
+  // Clock out: at the office it's done; outside it needs a reason.
+  window.attClockOut = async function () {
+    ATT.busy = true; checking('Clock Out');
+    var r = await checkLocation();
+    ATT.busy = false;
+    if (r.location === 'office') return saveClockOut(r, {});
+    sheet('<h4>' + (r.location === 'outside' ? '📍 You’re about ' + esc(fmtDist(r.distance_m)) + ' from the office' : 'Location not confirmed') + '</h4>'
+      + '<p>You can still clock out. Say why, and HR will see it marked.</p>'
+      + '<select class="att-in" id="att-out-reason"><option>Estate trip</option><option>Work visit / client</option><option value="other">Other…</option></select>'
+      + '<input class="att-in" id="att-out-other" placeholder="Reason" style="display:none;">'
+      + '<button class="att-btn" id="att-out-go">Clock Out</button><button class="att-btn ghost" onclick="attClose()">Cancel</button>');
+    var sel = document.getElementById('att-out-reason');
+    sel.onchange = function () { document.getElementById('att-out-other').style.display = sel.value === 'other' ? 'block' : 'none'; };
+    document.getElementById('att-out-go').onclick = function () {
+      var reason = sel.value === 'other' ? document.getElementById('att-out-other').value.trim() : sel.value;
+      if (!reason) { alert('Please give a reason.'); return; }
+      saveClockOut(r, { reason: reason });
+    };
+  };
+  async function saveClockOut(r, extra) {
+    if (ATT.openWork || ATT.openPersonal) { closeSheet(); var ok = await endOpenOuting(); if (!ok) return; }
+    try { await record('clock_out', r, extra); } catch (e) { alert('Could not save. Please try again.'); return; }
+    computeState(); render();
+    done('Clocked out · ' + clock(new Date()), r.location === 'office' ? locText(r) : extra.reason);
+  }
+
+  window.attReload = load;
+  function start() {
+    load();
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { setTimeout(start, 300); });
+  else setTimeout(start, 300);
+})();
