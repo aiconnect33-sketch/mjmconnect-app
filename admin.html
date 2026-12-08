@@ -1267,6 +1267,8 @@ html, body {
 <script src="js/booking-extras.js"></script>
 <script src="js/time-in-remark.js"></script>
 <script src="js/time-wheel.js"></script>
+<script src="js/attendance.js"></script>
+<script src="js/attendance-admin.js"></script>
 <script>
   // Auth guard — require a logged-in session with an admin role
   (function() {
@@ -1338,6 +1340,7 @@ html, body {
   <div class="dsk-section-label">Report</div>
   <div class="dsk-item admin-only" id="dsknav-faultyreport" onclick="switchNav('faultyreport')"><i class="ti ti-file-text"></i>Faulty Report</div>
   <div class="dsk-item admin-only" id="dsknav-timeoffreport" onclick="switchNav('timeoffreport')"><i class="ti ti-clock-hour-4"></i>Time Off Report</div>
+  <div class="dsk-item admin-only" id="dsknav-attendance" onclick="switchNav('attendance')"><i class="ti ti-map-pin"></i>Attendance</div>
 
   <div class="dsk-section-label">Admin Only</div>
   <div class="dsk-item admin-only" id="dsknav-invite" onclick="switchNav('invite')"><i class="ti ti-user-check"></i>Approvals<span class="dsk-item-badge" id="dsknav-invite-badge"></span></div>
@@ -2441,6 +2444,11 @@ html, body {
     </div><!-- /faultyreport -->
 
     <!-- ═══════════════════════════
+         ATTENDANCE (admin-only) -- js/attendance-admin.js fills it
+    ═══════════════════════════ -->
+    <div class="screen-section" id="screen-attendance"><div id="att-admin"></div></div>
+
+    <!-- ═══════════════════════════
          TIME OFF REPORT (admin-only)
     ═══════════════════════════ -->
     <div class="screen-section" id="screen-timeoffreport">
@@ -2636,6 +2644,11 @@ html, body {
           <i class="ti ti-user"></i> My Profile
         </button>
       </div>
+
+      <!-- Attendance (Clock In / Out by location) -->
+      <button class="btn-ghost admin-only" id="settings-attendance-link" style="margin:0 0 10px;" onclick="switchNav('attendance')">
+        <i class="ti ti-map-pin"></i> Attendance · Clock In / Out settings
+      </button>
 
       <!-- Manage Admins -->
       <div class="sec-hdr">
@@ -2911,6 +2924,7 @@ html, body {
     if (name === 'faulty')   initFaultyTab();
     if (name === 'faultyreport') loadFaultyReport();
     if (name === 'timeoffreport') { loadTimeOffReport(); loadEventDayOffReport(); loadWorkOutingsReport(); }
+    if (name === 'attendance' && typeof attAdminLoad === 'function') attAdminLoad();
     recordScreenChange(name);
     rememberTab(name);
   }
