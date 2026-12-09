@@ -1265,6 +1265,7 @@ html, body {
 <script src="js/duty-plan.js"></script>
 <script src="js/work-outings.js"></script>
 <script src="js/booking-extras.js"></script>
+<script src="js/ann-format.js"></script>
 <script src="js/time-in-remark.js"></script>
 <script src="js/time-wheel.js"></script>
 <script src="js/attendance.js"></script>
@@ -3677,7 +3678,8 @@ html, body {
   function editAnn(btn) {
     var item  = btn.closest('.ann-item');
     var title = item.querySelector('.ann-title').textContent;
-    var body  = item.querySelector('.ann-body').textContent;
+    var bodyEl = item.querySelector('.ann-body');
+    var body  = bodyEl.hasAttribute('data-body') ? bodyEl.getAttribute('data-body') : bodyEl.textContent;
     editingAnnId = item.getAttribute('data-id') || null;
     editingAnnOriginal = { title: title, body: body, postedBy: item.getAttribute('data-posted-by') || 'HR' };
     // Populate post form and scroll to it
@@ -7226,7 +7228,7 @@ html, body {
             + '" data-created-date="' + localDateStr(new Date(ann.created_at)) + '">'
             + '<div class="ann-meta"><span class="ann-time">' + dt + '</span>' + scheduledBadge + '</div>'
             + '<div class="ann-title">' + escHtml(ann.title) + '</div>'
-            + '<div class="ann-body">' + escHtml(ann.body) + '</div>'
+            + '<div class="ann-body" data-body="' + escHtml(ann.body || '') + '">' + annBodyHtml(ann.body) + '</div>'
             + '<div class="ann-actions">' + queuedLine
             + '<div class="btn-icon" onclick="editAnn(this)" title="Edit"><i class="ti ti-pencil"></i></div>'
             + '<div class="btn-icon danger" onclick="deleteAnnouncementDb(this)" title="Delete"><i class="ti ti-trash"></i></div>'
@@ -7251,7 +7253,7 @@ html, body {
     if (!confirm('Delete this announcement? This cannot be undone.')) return;
     var snapshot = {
       title: item.querySelector('.ann-title').textContent,
-      body: item.querySelector('.ann-body').textContent,
+      body: item.querySelector('.ann-body').hasAttribute('data-body') ? item.querySelector('.ann-body').getAttribute('data-body') : item.querySelector('.ann-body').textContent,
       posted_by: item.getAttribute('data-posted-by') || 'HR'
     };
     try {
@@ -9279,7 +9281,7 @@ html, body {
           + '<div class="home-alert-icon-box"><i class="ti ti-speakerphone"></i></div>'
           + '<div class="home-alert-text">'
           + '<div class="home-alert-title">' + escHtml(a.title) + '</div>'
-          + '<div class="home-alert-body">' + escHtml(a.body) + '</div>'
+          + '<div class="home-alert-body">' + annBodyHtml(a.body) + '</div>'
           + '<div style="font-size:10px;color:var(--text3);margin-top:3px;">' + dt + '</div>'
           + '</div>'
           + '<i class="ti ti-chevron-right home-alert-chev"></i>'
