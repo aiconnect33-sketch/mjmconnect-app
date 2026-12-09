@@ -220,7 +220,7 @@ async function loadAnnouncements() {
             + '<div class="alert-icon-box"><i class="ti ti-speakerphone"></i></div>'
             + '<div class="alert-text" style="flex:1;">'
             + '<div>' + escHtml(a.title) + '</div>'
-            + '<div>' + escHtml(a.body) + '</div>'
+            + '<div>' + annBodyHtml(a.body) + '</div>'
             + '<div style="font-size:10px;opacity:0.7;margin-top:2px;">' + annDisplayDateTime(a) + '</div>'
             + '</div>'
             + '<i class="ti ti-chevron-right alert-chev"></i>'
@@ -260,7 +260,7 @@ async function loadAnnouncements() {
         return '<div class="card card-info" style="margin-bottom:10px;" data-ann-id="' + escHtml(ann.id) + '" data-posted-by-email="' + escHtml(ann.posted_by_email || '') + '" data-posted-by="' + escHtml(ann.posted_by || 'Staff') + '">'
           + '<div class="card-meta"><span class="card-time">' + annDisplayDateTime(ann) + '</span></div>'
           + '<div class="card-title">' + escHtml(ann.title) + '</div>'
-          + '<div class="card-body">'  + escHtml(ann.body)  + '</div>'
+          + '<div class="card-body" data-body="' + escHtml(ann.body || '') + '">' + annBodyHtml(ann.body) + '</div>'
           + '<div style="font-size:11px;color:var(--text-light);margin-top:6px;"><i class="ti ti-user"></i> ' + escHtml((ann.posted_by_email && nameMap[ann.posted_by_email.toLowerCase()]) || ann.posted_by || 'Staff') + '</div>'
           + actions
           + '</div>';
@@ -311,7 +311,8 @@ async function editAnnouncement(id) {
   var card = document.querySelector('[data-ann-id="' + id + '"]');
   if (!card) return;
   var title = card.querySelector('.card-title').textContent;
-  var body  = card.querySelector('.card-body').textContent;
+  var bodyEl = card.querySelector('.card-body');
+  var body  = bodyEl.hasAttribute('data-body') ? bodyEl.getAttribute('data-body') : bodyEl.textContent;
   editingAnnId = id;
   editingAnnOriginal = { title: title, body: body, postedBy: card.getAttribute('data-posted-by') || 'Staff' };
   document.getElementById('ann-form-title').textContent = 'Edit Announcement';
