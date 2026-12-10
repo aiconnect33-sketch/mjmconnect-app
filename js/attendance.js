@@ -20,9 +20,23 @@
 //    (js/work-outings.js, Time Off); this only records where it started
 //    and lets "I'm back" end them with a location check.
 (function () {
-  var ATT = { settings: null, me: null, events: [], openWork: null, openPersonal: null, state: 'hidden', tries: {}, busy: false, timer: null };
+  var ATT = { settings: null, me: null, events: [], openWork: null, openPersonal: null, leave: null, leaveDay: null, state: 'hidden', tries: {}, busy: false, timer: null, showLines: false };
   window.ATT = ATT;
   var LUNCH_MIN = 90, LUNCH_FROM = 11 * 60, LUNCH_TO = 14 * 60;
+  // Half days: AM leave = afternoon 1:30–4:30 PM, PM leave = morning
+  // 8:00 AM–12:00 PM, no lunch break either way.
+  var DAY_START = 8 * 60, DAY_END = 16 * 60 + 30, SAT_END = 12 * 60, PM_START = 13 * 60 + 30, AM_END = 12 * 60;
+  var LEAVE_NAME = { ANNUAL: 'Annual Leave', SICK: 'Sick Leave', HOSPITALIZATION: 'Hospitalisation Leave', COMPASSIONATE: 'Compassionate Leave', MATERNITY: 'Maternity Leave', PATERNITY: 'Paternity Leave', UNPAID: 'Unpaid Leave', EVENT_DAY_OFF: 'Event Day Off' };
+  function leaveName(t) { return LEAVE_NAME[t] || (t ? String(t).charAt(0) + String(t).slice(1).toLowerCase().replace(/_/g, ' ') + ' Leave' : 'Leave'); }
+  // Today's working hours for me, after any half-day leave.
+  function sched() {
+    var d = new Date(), sat = d.getDay() === 6, lv = ATT.leave;
+    var s = { start: DAY_START, end: sat ? SAT_END : DAY_END, lunch: !sat && d.getDay() !== 0, barEnd: sat ? SAT_END : DAY_END, sat: sat };
+    if (lv && lv.type === 'AM') { s.start = PM_START; s.lunch = false; }
+    if (lv && lv.type === 'PM') { s.end = AM_END; s.lunch = false; }
+    return s;
+  }
+  function hm(min) { var h = Math.floor(min / 60), m = min % 60; return (h % 12 || 12) + ':' + pad(m) + ' ' + (h >= 12 ? 'PM' : 'AM'); }
 
   // ── small helpers ──
   function me() { try { return JSON.parse(localStorage.getItem('mjm_user') || '{}') || {}; } catch (e) { return {}; } }
@@ -104,9 +118,39 @@
       var p = await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.desc&limit=1');
       ATT.openPersonal = p && p[0] || null;
     } catch (e) { ATT.openPersonal = null; }
+    await loadMyLeave(u);
     computeState();
     render();
   }
+  // My own leave today, from the same OPISPRO data as "Today on Leave"
+  // (fetchOpisproLeaves: js/tab-leave.js on the staff app, admin.html on the
+  // admin page). Matched by OPISPRO user id, else by name. Once per day.
+  async function loadMyLeave(u) {
+    var today = ymdLocal();
+    if (ATT.leaveDay === today) return;
+    ATT.leave = null;
+    if (typeof fetchOpisproLeaves !== 'function') return;
+    try {
+      var data = await fetchOpisproLeaves(today, 1);
+      var users = (data && data.users) || [];
+      var prof = null;
+      try { var pr = await req('GET', 'profiles?email=eq.' + encodeURIComponent(u.email) + '&select=full_name,opispro_user_id'); prof = pr && pr[0] || null; } catch (e) {}
+      var names = [u.name, prof && prof.full_name].filter(Boolean).map(function (n) { return String(n).toLowerCase().trim(); });
+      var mine = users.find(function (x) {
+        return (prof && prof.opispro_user_id != null && String(x.user_id) === String(prof.opispro_user_id)) || names.indexOf(String(x.name || '').toLowerCase().trim()) !== -1;
+      });
+      var lvs = mine ? (mine.leaves || []).filter(function (l) { return l.date === today; }) : [];
+      if (lvs.length) {
+        var full = lvs.find(function (l) { return !l.day_type || l.day_type === 'FULL'; });
+        var am = lvs.find(function (l) { return l.day_type === 'AM'; }), pm = lvs.find(function (l) { return l.day_type === 'PM'; });
+        var pick = full || (am && pm ? am : null) || am || pm || lvs[0];
+        var type = full || (am && pm) ? 'FULL' : am ? 'AM' : pm ? 'PM' : 'HOURLY';
+        ATT.leave = { type: type, label: leaveName(pick.leave_type), edo: pick.leave_type === 'EVENT_DAY_OFF' };
+      }
+      ATT.leaveDay = today;
+    } catch (e) { ATT.leave = null; }
+  }
+  function ymdLocal(d) { d = d || new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function live() { return ATT.events.filter(function (e) { return e.status !== 'rejected'; }); }
   function last(kinds) { var l = live().filter(function (e) { return kinds.indexOf(e.kind) !== -1; }); return l.length ? l[l.length - 1] : null; }
   function lunchOut() { return last(['lunch_out', 'switch_lunch']); }
@@ -114,7 +158,7 @@
   function onLunch() { var o = lunchOut(), b = last(['lunch_back']); return o && (!b || new Date(b.at) < new Date(o.at)); }
   function computeState() {
     var inE = last(['clock_in']), outE = last(['clock_out']);
-    if (!inE) ATT.state = 'not_in';
+    if (!inE) ATT.state = ATT.leave && ATT.leave.type === 'FULL' ? 'leave' : 'not_in';
     else if (outE && new Date(outE.at) >= new Date(inE.at)) ATT.state = 'done';
     else if (onLunch()) ATT.state = 'lunch';
     else if (ATT.openWork || ATT.openPersonal) ATT.state = 'out';
@@ -122,7 +166,7 @@
   }
   function lunchAllowedNow() {
     var n = new Date(), m = minsOfDay(n);
-    return !isSaturday(n) && n.getDay() !== 0 && m >= LUNCH_FROM && m < LUNCH_TO && !lunchTakenToday();
+    return sched().lunch && m >= LUNCH_FROM && m < LUNCH_TO && !lunchTakenToday();
   }
   function lunchLeftMin() { var o = lunchOut(); return o ? LUNCH_MIN - (Date.now() - new Date(o.at).getTime()) / 60000 : LUNCH_MIN; }
 
@@ -184,7 +228,40 @@
     + '.att-c-ok{background:#E3F2EC;color:#0F6E5C}.att-c-amb{background:#FFF6E5;color:#854F0B}.att-c-no{background:#FCEBEB;color:#A32D2D}.att-c-grey{background:#EEF2F0;color:#70827D}.att-c-blue{background:#E8F2FC;color:#1F63B0}'
     + '.att-line{display:flex;gap:8px;align-items:center;font-size:11.5px;padding:6px 0;border-top:1px solid #EEF2F0}.att-line:first-of-type{border-top:none}'
     + '.att-line .tt{flex:0 0 62px;font-weight:800;color:#0E3B33}.att-line .ww{flex:1;min-width:0}'
-    + '.att-bar{height:7px;border-radius:7px;background:#EEF2F0;overflow:hidden;margin-top:8px}.att-bar i{display:block;height:100%;background:linear-gradient(90deg,#F4B740,#D88A0F)}';
+    + '.att-g-leave{background:linear-gradient(145deg,#9B8CF0,#5B4BC4);box-shadow:0 0 0 6px rgba(155,140,240,.25),0 10px 22px rgba(91,75,196,.35)}'
+    // The "my day" strip at the top of Home
+    + '#att-home{margin-top:12px}'
+    + '.att-st{position:relative;overflow:hidden;border-radius:22px;padding:16px 18px 14px;margin-bottom:12px;color:#fff;cursor:pointer;-webkit-tap-highlight-color:transparent;background:linear-gradient(135deg,#0F6E5C 0%,#14946B 100%);box-shadow:0 8px 20px rgba(15,110,92,.25)}'
+    + '.att-st:after{content:"";position:absolute;right:-30px;top:-30px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.07);pointer-events:none}'
+    + '.att-st .k{font-size:10.5px;font-weight:800;letter-spacing:.08em;opacity:.8}'
+    + '.att-st .row{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:3px}'
+    + '.att-st .row>div:first-child{min-width:0}'
+    + '.att-st .big{font-size:30px;font-weight:800;line-height:1.05}.att-st .big.sm{font-size:25px}'
+    + '.att-st .big small{font-size:13px;font-weight:700;opacity:.85;margin-left:5px}'
+    + '.att-st .sub{font-size:12.5px;opacity:.92;margin-top:4px;line-height:1.35}'
+    + '.att-st .pill{position:relative;z-index:1;font-size:12px;font-weight:800;background:rgba(255,255,255,.2);border-radius:14px;padding:5px 12px;white-space:nowrap;flex-shrink:0}'
+    + '.att-trk{position:relative;height:8px;border-radius:8px;background:rgba(255,255,255,.2);margin-top:12px}'
+    + '.att-trk i{position:absolute;top:0;bottom:0;border-radius:8px}'
+    + '.att-trk .w{background:#fff}.att-trk .ow{background:rgba(255,255,255,.75)}.att-trk .op{background:rgba(255,255,255,.35)}.att-trk .lu{background:#F4B740}'
+    + '.att-trk .lw{background:rgba(255,255,255,.14);border-radius:0;border-left:1px dashed rgba(255,255,255,.5);border-right:1px dashed rgba(255,255,255,.5)}'
+    + '.att-trk .lv{background:repeating-linear-gradient(45deg,rgba(255,255,255,.6) 0 4px,rgba(255,255,255,.28) 4px 8px)}'
+    + '.att-trk .now{width:3px;top:-3px;bottom:-3px;background:#fff;border-radius:2px;box-shadow:0 0 0 2px rgba(15,110,92,.6)}'
+    + '.att-tk{position:relative;height:13px;font-size:10px;opacity:.8;margin-top:4px}.att-tk span{position:absolute;transform:translateX(-50%);white-space:nowrap}.att-tk span.l{transform:none}.att-tk span.r{transform:translateX(-100%)}'
+    + '.att-st .dets{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}'
+    + '.att-st .dets span{font-size:11px;font-weight:700;background:rgba(255,255,255,.16);border-radius:10px;padding:4px 9px}'
+    + '.att-st .more{position:relative;z-index:1;font-size:11px;font-weight:700;opacity:.85;margin-top:9px}'
+    + '.att-st .lines{background:#fff;color:#111C18;border-radius:14px;padding:4px 12px;margin-top:10px}'
+    + '.att-st .note{background:rgba(255,255,255,.95);color:#7A1F1F;border-radius:12px;padding:8px 11px;font-size:11.5px;line-height:1.45;margin-top:10px}'
+    + '.att-st.notin{background:#fff;color:#0E3B33;border:1.5px dashed #9FCDBE;box-shadow:none}.att-st.notin:after{display:none}'
+    + '.att-st.notin .att-trk{background:#EEF2F0}.att-st.notin .att-trk .lw{background:#FFF6E5;border-color:#F4B740}.att-st.notin .att-trk .now{background:#0F6E5C;box-shadow:0 0 0 2px #fff}'
+    + '.att-st.notin .att-trk .lv{background:repeating-linear-gradient(45deg,#A89DF0 0 4px,#DCD7FA 4px 8px)}'
+    + '.att-st.notin .pill{background:#EEF2F0;color:#0E3B33}.att-st.notin .pill.lv{background:#EEEDFE;color:#534AB7}'
+    + '.att-st.notin .dets span{background:#F4F7F6;color:#5F6F69}'
+    + '.att-st.lunch{background:linear-gradient(135deg,#D88A0F 0%,#F0A52A 100%);box-shadow:0 8px 20px rgba(216,138,15,.28)}.att-st.lunch .att-trk .lu{background:#8A5300}'
+    + '.att-st.over{background:linear-gradient(135deg,#B83227 0%,#E2574C 100%);box-shadow:0 8px 20px rgba(184,50,39,.28)}.att-st.over .att-trk .lu{background:#6E140D}'
+    + '.att-st.out{background:linear-gradient(135deg,#1F63B0 0%,#4C9BE8 100%);box-shadow:0 8px 20px rgba(31,99,176,.25)}'
+    + '.att-st.done{background:linear-gradient(135deg,#3E5A52 0%,#5C7A70 100%);box-shadow:0 8px 20px rgba(62,90,82,.22)}'
+    + '.att-st.leave{background:linear-gradient(135deg,#4F3FB8 0%,#8676E6 100%);box-shadow:0 8px 20px rgba(79,63,184,.28)}';
   function injectCss() {
     if (document.getElementById('att-css')) return;
     var st = document.createElement('style'); st.id = 'att-css'; st.textContent = CSS; document.head.appendChild(st);
@@ -230,6 +307,7 @@
       else if (ATT.state === 'out') { var o = ATT.openWork || ATT.openPersonal; html = soft('att-g-back', '↩', 'I’m Back', 'Out ' + dur((Date.now() - new Date(o.time_out).getTime()) / 60000)); }
       else if (ATT.state === 'lunch') html = lunchRing();
       else if (ATT.state === 'done') { var oe = last(['clock_out']); html = soft('att-g-done', '✓', 'Done', shortClock(inE.at) + ' – ' + shortClock(oe.at)); }
+      else if (ATT.state === 'leave') html = soft('att-g-leave', '🌴', 'On Leave', ATT.leave.label);
       s.innerHTML = html;
     }
     renderHomeCard();
@@ -237,12 +315,113 @@
     ATT.timer = setTimeout(function () { if (ATT.state !== 'hidden') render(); }, 30000);
   }
   function homeCard() { return document.getElementById('att-home'); }
+  // ── The "my day" strip at the top of Home ──
+  function stripAnchor() {
+    return document.querySelector('#screen-home .dashboard-grid') || document.querySelector('#screen-dashboard .dashboard-grid');
+  }
+  function pctOf(min, s) { return Math.max(0, Math.min(100, Math.round((min - DAY_START) / (s.barEnd - DAY_START) * 1000) / 10)); }
+  // What each part of today was: w worked · ow out for work · op personal · lu lunch.
+  function segments() {
+    var segs = [], mode = null, from = null;
+    var MODE = { clock_in: 'w', lunch_out: 'lu', switch_lunch: 'lu', lunch_back: 'w', leave_work: 'ow', switch_work: 'ow', leave_personal: 'op', switch_personal: 'op', back: 'w', clock_out: null };
+    live().forEach(function (e) {
+      if (!(e.kind in MODE)) return;
+      var t = new Date(e.at);
+      if (mode && from) segs.push([mode, from, t]);
+      mode = MODE[e.kind]; from = mode ? t : null;
+    });
+    if (mode && from) segs.push([mode, from, new Date()]);
+    // Went out from the Time Off screen without the button: split at its Time Out.
+    var o = ATT.state === 'out' && (ATT.openWork || ATT.openPersonal);
+    if (o && segs.length && segs[segs.length - 1][0] === 'w') {
+      var lastSeg = segs[segs.length - 1], ot = new Date(o.time_out);
+      if (ot > lastSeg[1]) { lastSeg[2] = ot; segs.push([ATT.openWork ? 'ow' : 'op', ot, new Date()]); }
+    }
+    return segs;
+  }
+  function workedMin(segs) { return segs.reduce(function (n, x) { return n + (x[0] === 'w' || x[0] === 'ow' ? (x[2] - x[1]) / 60000 : 0); }, 0); }
+  function lunchMin(segs) { return segs.reduce(function (n, x) { return n + (x[0] === 'lu' ? (x[2] - x[1]) / 60000 : 0); }, 0); }
+  function trackHtml(s, segs, showNow) {
+    var lv = ATT.leave, h = '';
+    if (s.lunch && !(lv && lv.type === 'FULL')) h += '<i class="lw" style="left:' + pctOf(LUNCH_FROM, s) + '%;width:' + (pctOf(LUNCH_TO, s) - pctOf(LUNCH_FROM, s)) + '%"></i>';
+    var lvA = lv && (lv.type === 'FULL' ? [DAY_START, s.barEnd] : lv.type === 'AM' ? [DAY_START, AM_END] : lv.type === 'PM' ? [AM_END, s.barEnd] : null);
+    if (lvA) h += '<i class="lv" style="left:' + pctOf(lvA[0], s) + '%;width:' + (pctOf(lvA[1], s) - pctOf(lvA[0], s)) + '%"></i>';
+    segs.forEach(function (x) {
+      var a = pctOf(minsOfDay(x[1]), s), b = pctOf(minsOfDay(x[2]), s);
+      if (b > a) h += '<i class="' + x[0] + '" style="left:' + a + '%;width:' + Math.max(1, b - a) + '%"></i>';
+    });
+    if (showNow) h += '<i class="now" style="left:' + pctOf(minsOfDay(), s) + '%"></i>';
+    var marks = [[DAY_START, '8:00', 'l']];
+    if (lv && lv.type === 'FULL') { /* just the ends */ }
+    else if (lv && lv.type === 'AM') marks.push([AM_END, '12:00'], [PM_START, '1:30']);
+    else if (lv && lv.type === 'PM') marks.push([AM_END, '12:00']);
+    else if (s.lunch) marks.push([LUNCH_FROM, '11:00'], [LUNCH_TO, '2:00']);
+    if (!(lv && lv.type === 'PM' && s.barEnd === AM_END)) marks.push([s.barEnd, s.barEnd === SAT_END ? '12:00' : '4:30', 'r']);
+    return '<div class="att-trk">' + h + '</div><div class="att-tk">' + marks.map(function (m) {
+      return '<span class="' + (m[2] || '') + '" style="left:' + pctOf(m[0], s) + '%">' + m[1] + '</span>';
+    }).join('') + '</div>';
+  }
+  function whereText(e) {
+    if (!e) return '';
+    if (e.status === 'pending') return '⏳ Waiting for HR to confirm';
+    if (e.location === 'office') return '📍 Office · ' + e.distance_m + ' m from the pin';
+    if (e.location === 'outside') return '📍 ' + fmtDist(e.distance_m) + ' from the office' + (e.reason ? ' · ' + e.reason : '');
+    if (e.location === 'not_checked') return 'From outside';
+    return '📍 Location not confirmed';
+  }
   function renderHomeCard() {
-    var anchor = document.getElementById('home-timeoff-today') || document.getElementById('admin-timeoff-today');
+    var anchor = stripAnchor();
     if (!anchor) return;
     var c = homeCard();
-    if (!c) { c = document.createElement('div'); c.id = 'att-home'; anchor.parentNode.insertBefore(c, anchor); }
-    var inE = last(['clock_in']);
+    if (!c) { c = document.createElement('div'); c.id = 'att-home'; }
+    if (c.nextSibling !== anchor) anchor.parentNode.insertBefore(c, anchor);
+    var s = sched(), lv = ATT.leave, segs = segments(), worked = workedMin(segs);
+    var inE = last(['clock_in']), outE = last(['clock_out']);
+    var trial = ATT.settings && ATT.settings.status === 'testers' ? ' · TRIAL' : '';
+    var lvChip = lv && lv.type !== 'FULL' ? (lv.type === 'HOURLY' ? '🌴 Hourly leave' : '🌴 ' + lv.type + ': ' + lv.label) : '';
+    var cls = '', k = 'MY ATTENDANCE · TODAY' + trial, big, sub, pill, dets = [], pillCls = '', now = true, bigSm = false;
+    if (ATT.state === 'leave') {
+      cls = 'leave'; k = 'ON LEAVE TODAY' + trial; big = lv.edo ? 'Event Day Off 🏆' : 'Day off today'; bigSm = true;
+      sub = lv.label + ' · full day'; pill = '🌴 Full day'; dets = ['Nothing to clock today', 'Not marked absent']; now = false;
+    } else if (ATT.state === 'not_in') {
+      cls = 'notin';
+      if (lv && lv.type === 'AM') { big = 'Morning leave'; bigSm = true; sub = lv.label + ' · AM half day · come in by 1:30 PM'; pill = '🌴 AM leave'; pillCls = 'lv'; dets = ['Not late until 1:30 PM', 'No lunch break today']; }
+      else if (new Date().getDay() === 0) { big = 'Sunday'; bigSm = true; sub = 'No work today'; pill = clock(new Date()); }
+      else {
+        big = 'Not clocked in'; bigSm = true; sub = 'Work starts ' + hm(s.start) + ' · tap ▶ Clock In at the office'; pill = clock(new Date());
+        dets = [s.sat ? 'Sat 8:00 AM – 12:00 PM' : lv && lv.type === 'PM' ? '8:00 AM – 12:00 PM · PM leave' : 'Mon–Fri 8:00 AM – 4:30 PM'];
+        if (lvChip && !(lv.type === 'PM')) dets.push(lvChip);
+      }
+    } else if (ATT.state === 'lunch') {
+      var left = lunchLeftMin(), o = lunchOut();
+      cls = left < 0 ? 'over' : 'lunch'; k = 'ON LUNCH' + trial;
+      big = left < 0 ? dur(-left) + '<small>over</small>' : dur(left) + '<small>left</small>';
+      sub = 'Back by ' + clock(new Date(new Date(o.at).getTime() + LUNCH_MIN * 60000)) + ' · left ' + clock(o.at);
+      pill = '🍽 Lunch'; dets = ['In ' + clock(inE.at), 'Worked ' + dur(worked)];
+    } else if (ATT.state === 'out') {
+      var ou = ATT.openWork || ATT.openPersonal;
+      cls = 'out'; k = (ATT.openWork ? 'OUT FOR WORK' : 'PERSONAL TIME OFF') + trial;
+      big = dur((Date.now() - new Date(ou.time_out).getTime()) / 60000) + '<small>out</small>';
+      sub = 'Since ' + clock(ou.time_out) + (ATT.openWork && ATT.openWork.purpose ? ' · ' + ATT.openWork.purpose : '');
+      pill = ATT.openWork ? '💼 Work' : '🚶 Personal'; dets = ['In ' + clock(inE.at), 'Worked ' + dur(worked), 'Tap ↩ I’m Back when you return'];
+    } else if (ATT.state === 'done') {
+      cls = 'done'; k = 'DONE FOR TODAY' + (lv && lv.type === 'PM' ? ' · PM LEAVE' : '') + trial; now = false;
+      big = dur(worked) + '<small>worked</small>';
+      var lm = lunchMin(segs);
+      sub = clock(inE.at) + ' – ' + clock(outE.at) + (lm ? ' · lunch ' + dur(lm) : '') + (lv && lv.type === 'AM' ? ' · AM leave' : '');
+      pill = '✓ Done';
+      if (lvChip) dets.push(lvChip);
+      dets.push('In: ' + whereText(inE).replace(' from the pin', ''));
+      if (lv && lv.type === 'PM') dets.push('Not counted as leaving early');
+      else dets.push('Out: ' + whereText(outE).replace(' from the pin', ''));
+    } else { // in
+      big = clock(inE.at) + '<small>clocked in</small>'; sub = whereText(inE);
+      pill = inE.status === 'pending' ? '⏳ Pending' : '✓ At work';
+      if (lvChip) dets.push(lvChip);
+      dets.push('Worked ' + dur(worked));
+      dets.push(lv && lv.type === 'PM' ? 'Clock out at 12:00 PM' : 'Clock out from ' + hm(s.end));
+      if (!s.lunch && !s.sat) dets.push('No lunch break today');
+    }
     var lines = live().map(function (e) {
       var chip = e.location === 'office' ? '<span class="att-chip att-c-ok">📍 Office · ' + e.distance_m + ' m</span>'
         : e.location === 'outside' ? '<span class="att-chip att-c-amb">📍 ' + fmtDist(e.distance_m) + (e.reason ? ' · ' + esc(e.reason) : '') + '</span>'
@@ -253,18 +432,16 @@
       return '<div class="att-line"><span class="tt">' + clock(e.at) + '</span><span class="ww">' + esc(kindLabel(e)) + '</span>' + chip + '</div>';
     }).join('');
     var rejected = ATT.events.filter(function (e) { return e.status === 'rejected'; });
-    var head, chip;
-    if (ATT.state === 'not_in') { head = 'Not clocked in yet'; chip = '<span class="att-chip att-c-grey">' + (isSaturday() ? '8:00 AM – 12:00 PM' : '8:00 AM – 4:30 PM') + '</span>'; }
-    else if (ATT.state === 'lunch') { var left = lunchLeftMin(); head = '🍽 On lunch'; chip = '<span class="att-chip ' + (left < 0 ? 'att-c-no' : 'att-c-amb') + '">' + (left < 0 ? 'Over by ' + dur(-left) : dur(left) + ' left') + '</span>'; }
-    else if (ATT.state === 'out') { head = ATT.openWork ? '💼 Out for work' : '🚶 Personal time off'; chip = '<span class="att-chip att-c-blue">Out</span>'; }
-    else if (ATT.state === 'done') { head = 'Done for today'; chip = '<span class="att-chip att-c-grey">Done</span>'; }
-    else { head = 'Clocked in · ' + clock(inE.at); chip = inE.status === 'pending' ? '<span class="att-chip att-c-amb">Pending</span>' : '<span class="att-chip att-c-ok">✓ At work</span>'; }
-    var bar = ATT.state === 'lunch' ? '<div class="att-bar"><i style="width:' + Math.min(100, Math.round((LUNCH_MIN - lunchLeftMin()) / LUNCH_MIN * 100)) + '%"></i></div>' : '';
-    c.innerHTML = '<div class="att-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div><div class="t">' + head + '</div><div class="s">Attendance' + (ATT.settings && ATT.settings.status === 'testers' ? ' · trial' : '') + '</div></div>' + chip + '</div>'
-      + bar + (lines ? '<div style="margin-top:8px;">' + lines + '</div>' : '')
-      + (rejected.length ? '<div class="att-tips" style="margin:8px 0 0;background:#FCEBEB;color:#7A1F1F;">HR couldn’t confirm your ' + esc(kindLabel(rejected[0]).toLowerCase()) + ' at ' + clock(rejected[0].at) + '. Please speak to HR.</div>' : '')
+    c.innerHTML = '<div class="att-st ' + cls + '" onclick="attToggleLines(event)">'
+      + '<div class="k">' + k + '</div>'
+      + '<div class="row"><div><div class="big' + (bigSm ? ' sm' : '') + '">' + big + '</div><div class="sub">' + esc(sub) + '</div></div><div class="pill ' + pillCls + '">' + esc(pill) + '</div></div>'
+      + trackHtml(s, segs, now)
+      + (dets.length ? '<div class="dets">' + dets.map(function (d) { return '<span>' + esc(d) + '</span>'; }).join('') + '</div>' : '')
+      + (rejected.length ? '<div class="note">HR couldn’t confirm your ' + esc(kindLabel(rejected[0]).toLowerCase()) + ' at ' + clock(rejected[0].at) + '. Please speak to HR.</div>' : '')
+      + (lines ? (ATT.showLines ? '<div class="lines">' + lines + '</div><div class="more">▴ Hide today’s taps</div>' : '<div class="more">▾ Today’s taps (' + live().length + ')</div>') : '')
       + '</div>';
   }
+  window.attToggleLines = function () { ATT.showLines = !ATT.showLines; renderHomeCard(); };
   function fmtDist(m) { return m == null ? '?' : m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
   function kindLabel(e) {
     return { clock_in: 'Clocked in', clock_out: 'Clocked out', lunch_out: 'Out for lunch', lunch_back: 'Back from lunch', leave_work: 'Out for work', leave_personal: 'Personal time off', back: 'I’m back', switch_lunch: '→ Lunch', switch_work: '→ Out for work', switch_personal: '→ Personal time' }[e.kind] || e.kind;
@@ -300,7 +477,13 @@
     if (ATT.state === 'out') return whatNowSheet();
     if (ATT.state === 'lunch') return needOffice('lunch_back', 'Back from lunch');
     if (ATT.state === 'done') return sheet('<h4>Done for today</h4><p>Your day is recorded. See the Home card for the details.</p><button class="att-btn" onclick="attClose()">OK</button>');
+    if (ATT.state === 'leave') return sheet('<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day). There’s nothing to clock in.</p>'
+      + '<div class="att-tips"><b>Came in to work after all?</b> You can still clock in. HR will see it next to your leave so the leave can be cancelled or changed in OPISPRO.</div>'
+      + '<button class="att-btn ghost" style="color:#534AB7;border-color:#C9C2F5;" onclick="attClockInOnLeave()">▶ Clock in anyway</button><button class="att-btn" onclick="attClose()">OK, enjoy my day off</button>');
   };
+  window.attClockInOnLeave = function () { needOffice('clock_in', 'Clock In'); };
+  // A clock-in on a full-day leave carries a note for HR.
+  function leaveNote(kind) { return kind === 'clock_in' && ATT.leave && ATT.leave.type === 'FULL' ? { reason: 'Clocked in on a leave day (' + ATT.leave.label + ')' } : {}; }
 
   // Clock In / I'm back / Back from lunch: the office is required.
   async function needOffice(kind, title) {
@@ -310,7 +493,7 @@
     ATT.busy = false;
     if (r.location === 'office') {
       try {
-        await finishOffice(kind, r, { status: 'ok' });
+        await finishOffice(kind, r, Object.assign({ status: 'ok' }, leaveNote(kind)));
         ATT.tries[kind] = 0;
         done(title + ' · ' + clock(new Date()), locText(r));
       } catch (e) { sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
@@ -379,8 +562,8 @@
 
   // In the office: what are you doing next?
   function goingOutSheet() {
-    var sat = isSaturday(), lunchOk = lunchAllowedNow();
-    var lunchSub = sat ? 'No lunch break on Saturday' : lunchTakenToday() ? 'Already taken today' : minsOfDay() < LUNCH_FROM ? 'From 11:00 AM' : minsOfDay() >= LUNCH_TO ? 'Lunch window was 11:00 AM – 2:00 PM' : 'Up to 1½ hours';
+    var sat = isSaturday(), lunchOk = lunchAllowedNow(), half = ATT.leave && (ATT.leave.type === 'AM' || ATT.leave.type === 'PM');
+    var lunchSub = sat ? 'No lunch break on Saturday' : half ? 'No lunch break on a half day' : lunchTakenToday() ? 'Already taken today' : minsOfDay() < LUNCH_FROM ? 'From 11:00 AM' : minsOfDay() >= LUNCH_TO ? 'Lunch window was 11:00 AM – 2:00 PM' : 'Up to 1½ hours';
     sheet('<h4>Going out?</h4><p>Leaving is recorded with your location.</p>'
       + opt('🍽', 'Lunch', lunchSub, 'attLeave(\'lunch_out\')', !lunchOk, '#FFF6E5')
       + opt('💼', 'Out for work', 'Fill in where to & what for on the next screen', 'attLeave(\'leave_work\')', false, '#EEEDFE')
@@ -409,7 +592,7 @@
     var onWork = !!ATT.openWork;
     sheet('<h4>What now?</h4><p>Coming back to the office is checked by location. Switching what you’re doing can be done from anywhere.</p>'
       + opt('✓', 'I’m back at the office', 'Location checked', 'attBack()', false, '#E3F2EC')
-      + opt('🍽', 'Going for lunch from here', lunchAllowedNow() ? 'Lunch 1½ hours starts now' : (isSaturday() ? 'No lunch break on Saturday' : lunchTakenToday() ? 'Already taken today' : 'Only between 11:00 AM and 2:00 PM'), 'attSwitch(\'switch_lunch\')', !lunchAllowedNow(), '#FFF6E5')
+      + opt('🍽', 'Going for lunch from here', lunchAllowedNow() ? 'Lunch 1½ hours starts now' : (isSaturday() ? 'No lunch break on Saturday' : !sched().lunch ? 'No lunch break on a half day' : lunchTakenToday() ? 'Already taken today' : 'Only between 11:00 AM and 2:00 PM'), 'attSwitch(\'switch_lunch\')', !lunchAllowedNow(), '#FFF6E5')
       + (onWork ? opt('🚶', 'Continue with personal time', 'Only this part counts in your 4 hours', 'attSwitch(\'switch_personal\')', false)
                 : opt('💼', 'Switch to work from here', 'Needs where to & what for · HR will see it', 'attSwitchWork()', false, '#EEEDFE'))
       + opt('🏠', 'Clock out from here', 'End of day outside, e.g. estate trip', 'attClockOut()', false, '#FCEBEB')
