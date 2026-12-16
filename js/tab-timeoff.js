@@ -45,6 +45,17 @@ function formatDuration(mins) {
   return h + 'h ' + String(m).padStart(2, '0') + 'm';
 }
 
+// Whole clock minutes between two times, ignoring seconds -- the same
+// minutes the screens show (8:00 AM -> 9:00 AM is 60, even if the taps
+// were at 8:00:10 and 9:00:45). What a trip is charged must match the
+// times staff see; rounding the raw seconds turned 8:00 -> 9:00 into
+// "1h 01m" and charged 2h.
+function timeoffMinutesBetween(from, to) {
+  var a = new Date(from), b = new Date(to);
+  a.setSeconds(0, 0); b.setSeconds(0, 0);
+  return Math.max(0, Math.round((b.getTime() - a.getTime()) / 60000));
+}
+
 // Every trip is charged in whole hours, rounding any part of an hour up --
 // 15 min and 40 min both charge "1h". A trip that hasn't closed yet (no
 // duration recorded) still charges a minimum 1h, matching what the live
@@ -74,7 +85,7 @@ function timeoffRecordChargedMinutes(r) {
   // same minute it was opened -- a truthy check here was silently charging
   // those as 0 instead of the 1h minimum.
   if (r.duration_minutes != null) return chargedMinutes(r.duration_minutes);
-  if (!r.time_in) return chargedMinutes((Date.now() - new Date(r.time_out).getTime()) / 60000);
+  if (!r.time_in) return chargedMinutestimeoffMinutesBetween(r.time_out, Date.now());
   return 0;
 }
 
@@ -493,7 +504,7 @@ function renderTimeOffStatus(openRecord, monthlyMinutes, dueReminders) {
 
   if (openRecord) {
     var out = new Date(openRecord.time_out);
-    var elapsedMin = (Date.now() - out.getTime()) / 60000;
+    var elapsedMin = timeoffMinutesBetween(out, Date.now());
     var elapsedLabel = formatDuration(elapsedMin);
     // Two independent ways a still-open trip can be over cap: its own
     // elapsed time past the 2h/trip limit, or -- even while well under
@@ -653,7 +664,7 @@ function renderTimeOffRow(r, myEmailLow, canManageAll, sectionKey) {
   var isPending = r.entry_type === 'cancel_pending';
   var stillOpen = !r.time_in;
   var timeLabel = formatClock(out) + (r.time_in ? ' → ' + formatClock(new Date(r.time_in)) : ' → still out');
-  var actualMin = r.time_in ? r.duration_minutes : (Date.now() - out.getTime()) / 60000;
+  var actualMin = r.time_in ? r.duration_minutes : timeoffMinutesBetween(out, Date.now());
   var charged = chargedMinutes(actualMin);
   var overCap = actualMin > TIMEOFF_PER_TRIP_CAP_MIN;
   // Even a trip well under the 2h/trip cap can be the one that tipped this
@@ -859,7 +870,7 @@ async function saveTimeOffCorrection(key, id) {
     var inParts  = inInput.value.split(':');
     var newTimeOut = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), parseInt(outParts[0], 10), parseInt(outParts[1], 10));
     var newTimeIn  = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), parseInt(inParts[0], 10), parseInt(inParts[1], 10));
-    var duration = Math.round((newTimeIn.getTime() - newTimeOut.getTime()) / 60000);
+    var duration = timeoffMinutesBetween(newTimeOut, newTimeIn);
     if (duration < 0) { alert('Time In cannot be before Time Out.'); return; }
     var patch = { time_out: newTimeOut.toISOString(), time_in: newTimeIn.toISOString(), duration_minutes: duration, entry_type: 'edited', corrected_at: new Date().toISOString() };
     if (!record.original_time_in) patch.original_time_in = record.time_in;
@@ -952,7 +963,7 @@ async function timeInNow(id) {
     var record = rows && rows[0];
     if (!record) return;
     var timeIn = new Date();
-    var duration = Math.round((timeIn.getTime() - new Date(record.time_out).getTime()) / 60000);
+    var duration = timeoffMinutesBetween(record.time_out, timeIn);
     // Defense in depth -- the button driving this is normally swapped out
     // for Request Cancellation once a render shows the trip is over either
     // cap (see renderTimeOffStatus), but re-check here too in case this
@@ -1025,7 +1036,7 @@ async function cancelTimeOffAsAdmin(id) {
     if (!record.time_in) {
       var timeIn = new Date();
       patch.time_in = timeIn.toISOString();
-      patch.duration_minutes = Math.round((timeIn.getTime() - new Date(record.time_out).getTime()) / 60000);
+      patch.duration_minutes = timeoffMinutesBetween(record.time_out, timeIn);
     }
     await sbWrite('PATCH', 'time_off_records', patch, 'id=eq.' + id);
     loadTimeOff();
@@ -1051,7 +1062,7 @@ async function approveCancelTimeOff(id) {
     if (!record.time_in) {
       var timeIn = new Date();
       patch.time_in = timeIn.toISOString();
-      patch.duration_minutes = Math.round((timeIn.getTime() - new Date(record.time_out).getTime()) / 60000);
+      patch.duration_minutes = timeoffMinutesBetween(record.time_out, timeIn);
     }
     await sbWrite('PATCH', 'time_off_records', patch, 'id=eq.' + id);
     loadTimeOff();
@@ -1138,7 +1149,7 @@ async function saveBackfillEntry() {
   var timeOut = new Date(date + 'T00:00:00'); timeOut.setHours(parseInt(outParts[0], 10), parseInt(outParts[1], 10));
   var timeIn  = new Date(date + 'T00:00:00'); timeIn.setHours(parseInt(inParts[0], 10), parseInt(inParts[1], 10));
   if (timeIn <= timeOut) { alert('Time In must be after Time Out.'); return; }
-  var duration = Math.round((timeIn.getTime() - timeOut.getTime()) / 60000);
+  var duration = timeoffMinutesBetween(timeOut, timeIn);
   try {
     var created = await sbWrite('POST', 'time_off_records', {
       staff_name: me.name || me.email, staff_email: me.email,
