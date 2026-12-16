@@ -6068,7 +6068,7 @@ html, body {
           + '<div style="font-size:13px;font-weight:800;color:var(--amber-text);margin-bottom:10px;">⚠️ Needs Your Approval — ' + pending.length + ' cancellation request' + (pending.length === 1 ? '' : 's') + '</div>'
           + pending.map(function (r) {
             var when = fcDateTime(r.time_out).split(', ')[0];
-            var actualMin = r.time_in ? r.duration_minutes : (Date.now() - new Date(r.time_out).getTime()) / 60000;
+            var actualMin = r.time_in ? r.duration_minutes : timeoffMinutesBetween(r.time_out, Date.now());
             var tripOverCap = actualMin > TIMEOFF_PER_TRIP_CAP_MIN;
             var reasonTag = '';
             if (tripOverCap) {
@@ -6386,7 +6386,7 @@ html, body {
       g.rows.push(r);
       if (r.entry_type === 'cancel_pending') { g.pending++; return; }
       if (!torTripCounts(r)) return;
-      var actual = r.time_in ? (r.duration_minutes || 0) : (Date.now() - new Date(r.time_out).getTime()) / 60000;
+      var actual = r.time_in ? (r.duration_minutes || 0) : timeoffMinutesBetween(r.time_out, Date.now());
       g.trips++;
       g.actual += actual;
       g.charged += timeoffRecordChargedMinutes(r);
@@ -7539,6 +7539,17 @@ html, body {
   var TIMEOFF_PER_TRIP_CAP_MIN = 120;
   var TIMEOFF_MONTHLY_CAP_MIN = 240; // 4h -- mirrors TIMEOFF_MONTHLY_CAP_MIN in js/tab-timeoff.js
   var TIMEOFF_NEAR_LIMIT_MIN = 180; // 3h -- mirrors js/tab-timeoff.js; "Near limit" in the report's By staff view
+  // Whole clock minutes between two times, ignoring seconds -- the same
+  // minutes the screens show (8:00 AM -> 9:00 AM is 60, even if the taps
+  // were at 8:00:10 and 9:00:45). What a trip is charged must match the
+  // times staff see; rounding the raw seconds turned 8:00 -> 9:00 into
+  // "1h 01m" and charged 2h.
+  function timeoffMinutesBetween(from, to) {
+    var a = new Date(from), b = new Date(to);
+    a.setSeconds(0, 0); b.setSeconds(0, 0);
+    return Math.max(0, Math.round((b.getTime() - a.getTime()) / 60000));
+  }
+
   function timeOffChargedMinutes(durationMinutes) {
     var m = Math.max(0, durationMinutes || 0);
     return Math.max(60, Math.ceil(m / 60) * 60);
@@ -7557,7 +7568,7 @@ html, body {
     // same minute it was opened -- a truthy check here was silently charging
     // those as 0 instead of the 1h minimum.
     if (r.duration_minutes != null) return timeOffChargedMinutes(r.duration_minutes);
-    if (!r.time_in) return timeOffChargedMinutes((Date.now() - new Date(r.time_out).getTime()) / 60000);
+    if (!r.time_in) return timeOffChargedMinutestimeoffMinutesBetween(r.time_out, Date.now());
     return 0;
   }
 
@@ -7615,7 +7626,7 @@ html, body {
     var cumulative = 0;
     for (var i = 0; i < list.length; i++) {
       if (list[i].id === r.id) {
-        cumulative += timeOffChargedMinutes(list[i].duration_minutes != null ? list[i].duration_minutes : ((Date.now() - new Date(list[i].time_out).getTime()) / 60000));
+        cumulative += timeOffChargedMinutes(list[i].duration_minutes != null ? list[i].duration_minutes : timeoffMinutesBetween(list[i].time_out, Date.now()));
         break;
       }
       cumulative += timeoffRecordChargedMinutes(list[i]);
@@ -7683,7 +7694,7 @@ html, body {
     var isPending = r.entry_type === 'cancel_pending';
     var stillOpen = !r.time_in;
     var timeLabel = adminFormatClock(new Date(r.time_out)) + (r.time_in ? ' → ' + adminFormatClock(new Date(r.time_in)) : ' → still out');
-    var actualMin = r.time_in ? r.duration_minutes : (Date.now() - new Date(r.time_out).getTime()) / 60000;
+    var actualMin = r.time_in ? r.duration_minutes : timeoffMinutesBetween(r.time_out, Date.now());
     var charged = timeOffChargedMinutes(actualMin);
     var overCap = actualMin > TIMEOFF_PER_TRIP_CAP_MIN;
     var monthlyTrigger = !!timeoffAllMonthlyTriggers[r.id];
@@ -8238,7 +8249,7 @@ html, body {
 
     if (openRecord) {
       var out = new Date(openRecord.time_out);
-      var elapsedMin = (Date.now() - out.getTime()) / 60000;
+      var elapsedMin = timeoffMinutesBetween(out, Date.now());
       var elapsedLabel = fmtTimeOffDuration(elapsedMin);
       // Mirrors renderTimeOffStatus() in js/tab-timeoff.js -- either the
       // trip's own elapsed time past 2h, or its live charge (already
@@ -8319,7 +8330,7 @@ html, body {
     var isPending = r.entry_type === 'cancel_pending';
     var stillOpen = !r.time_in;
     var timeLabel = adminFormatClock(new Date(r.time_out)) + (r.time_in ? ' → ' + adminFormatClock(new Date(r.time_in)) : ' → still out');
-    var actualMin = r.time_in ? r.duration_minutes : (Date.now() - new Date(r.time_out).getTime()) / 60000;
+    var actualMin = r.time_in ? r.duration_minutes : timeoffMinutesBetween(r.time_out, Date.now());
     var charged = timeOffChargedMinutes(actualMin);
     var overCap = actualMin > TIMEOFF_PER_TRIP_CAP_MIN;
     var monthlyTrigger = !!timeoffMineMonthlyTriggers[r.id];
@@ -8484,7 +8495,7 @@ html, body {
       var record = rows && rows[0];
       if (!record) return;
       var timeIn = new Date();
-      var duration = Math.round((timeIn.getTime() - new Date(record.time_out).getTime()) / 60000);
+      var duration = timeoffMinutesBetween(record.time_out, timeIn);
       // Defense in depth -- the button is normally swapped out for Request
       // Cancellation once a render shows the trip is over either cap (see
       // renderAdminTimeOffStatus), but re-check here in case this fires
@@ -8531,7 +8542,7 @@ html, body {
       var inParts = inInput.value.split(':');
       var newTimeOut = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), parseInt(outParts[0], 10), parseInt(outParts[1], 10));
       var newTimeIn = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), parseInt(inParts[0], 10), parseInt(inParts[1], 10));
-      var duration = Math.round((newTimeIn.getTime() - newTimeOut.getTime()) / 60000);
+      var duration = timeoffMinutesBetween(newTimeOut, newTimeIn);
       if (duration < 0) { alert('Time In cannot be before Time Out.'); return; }
       var patch = { time_out: newTimeOut.toISOString(), time_in: newTimeIn.toISOString(), duration_minutes: duration, entry_type: 'edited', corrected_at: new Date().toISOString() };
       if (!record.original_time_in) patch.original_time_in = record.time_in;
@@ -8582,7 +8593,7 @@ html, body {
       if (!record.time_in) {
         var timeIn = new Date();
         patch.time_in = timeIn.toISOString();
-        patch.duration_minutes = Math.round((timeIn.getTime() - new Date(record.time_out).getTime()) / 60000);
+        patch.duration_minutes = timeoffMinutesBetween(record.time_out, timeIn);
       }
       await sbFetch('PATCH', '/rest/v1/time_off_records?id=eq.' + id, patch, { 'Prefer': '' });
       loadAdminTimeOffSelf();
@@ -8604,7 +8615,7 @@ html, body {
       if (!record.time_in) {
         var timeIn = new Date();
         patch.time_in = timeIn.toISOString();
-        patch.duration_minutes = Math.round((timeIn.getTime() - new Date(record.time_out).getTime()) / 60000);
+        patch.duration_minutes = timeoffMinutesBetween(record.time_out, timeIn);
       }
       await sbFetch('PATCH', '/rest/v1/time_off_records?id=eq.' + id, patch, { 'Prefer': '' });
       loadAdminTimeOffSelf();
@@ -8688,7 +8699,7 @@ html, body {
     var timeOut = new Date(date + 'T00:00:00'); timeOut.setHours(parseInt(outParts[0], 10), parseInt(outParts[1], 10));
     var timeIn = new Date(date + 'T00:00:00'); timeIn.setHours(parseInt(inParts[0], 10), parseInt(inParts[1], 10));
     if (timeIn <= timeOut) { alert('Time In must be after Time Out.'); return; }
-    var duration = Math.round((timeIn.getTime() - timeOut.getTime()) / 60000);
+    var duration = timeoffMinutesBetween(timeOut, timeIn);
     try {
       var created = await sbFetch('POST', '/rest/v1/time_off_records', { staff_name: me.name || me.email, staff_email: me.email, reason: reason, time_out: timeOut.toISOString(), time_in: timeIn.toISOString(), duration_minutes: duration, entry_type: 'backfilled' });
       adminHideBackfillForm();
