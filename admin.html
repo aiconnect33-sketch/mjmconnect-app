@@ -7568,7 +7568,7 @@ html, body {
     // same minute it was opened -- a truthy check here was silently charging
     // those as 0 instead of the 1h minimum.
     if (r.duration_minutes != null) return timeOffChargedMinutes(r.duration_minutes);
-    if (!r.time_in) return timeOffChargedMinutestimeoffMinutesBetween(r.time_out, Date.now());
+    if (!r.time_in) return timeOffChargedMinutes(timeoffMinutesBetween(r.time_out, Date.now()));
     return 0;
   }
 

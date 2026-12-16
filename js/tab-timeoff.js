@@ -85,7 +85,7 @@ function timeoffRecordChargedMinutes(r) {
   // same minute it was opened -- a truthy check here was silently charging
   // those as 0 instead of the 1h minimum.
   if (r.duration_minutes != null) return chargedMinutes(r.duration_minutes);
-  if (!r.time_in) return chargedMinutestimeoffMinutesBetween(r.time_out, Date.now());
+  if (!r.time_in) return chargedMinutes(timeoffMinutesBetween(r.time_out, Date.now()));
   return 0;
 }
 
