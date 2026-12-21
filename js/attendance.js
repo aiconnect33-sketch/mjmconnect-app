@@ -734,7 +734,20 @@
   window.attSwitchWork = function () { attSwitch('switch_work'); };
 
   // Clock out: at the office it's done; outside it needs a reason.
-  window.attClockOut = async function () {
+  // Clock out for the day: asks first (a mis-tap from the menu shouldn't
+  // end the day), then checks the location.
+  window.attClockOut = function () {
+    var now = new Date(), s = sched(), m = minsOfDay(now);
+    var o = ATT.openWork || ATT.openPersonal;
+    var early = m < s.end && !(ATT.leave && ATT.leave.type === 'FULL');
+    sheet('<h4>🏠 Clock out for the day?</h4>'
+      + '<p>' + clock(now) + ' · ' + dur(workedMin(segments())) + ' worked today.</p>'
+      + (early ? '<div class="att-tips" style="background:#FFF6E5;color:#854F0B;"><b>It’s before ' + hm(s.end) + '.</b> HR will see this as leaving early.</div>' : '')
+      + (o ? '<div class="att-tips">Your ' + (ATT.openWork ? 'Out for Work' : 'personal Time Off') + ' (' + esc(ATT.openWork ? ATT.openWork.purpose || '' : ATT.openPersonal.reason || '') + ') ends now too.</div>' : '')
+      + '<button class="att-btn" style="background:#C0392B;" onclick="attClockOutGo()">■ Clock Out at ' + clock(now) + '</button>'
+      + '<button class="att-btn ghost" onclick="attClose()">Cancel — not yet</button>');
+  };
+  window.attClockOutGo = async function () {
     ATT.busy = true; checking('Clock Out');
     var r = await checkLocation();
     ATT.busy = false;
