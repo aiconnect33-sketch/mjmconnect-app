@@ -860,12 +860,16 @@ async function woStart(timeOutDate) {
     if (extra.rest_of_day) body.rest_of_day = true;
     await woReq('POST', 'work_outings', body);
     woAfterChange();
+    if (typeof attReload === 'function') attReload(); // the round button follows (js/attendance.js)
   } catch (e) {
     alert(woNewColsMissing(e) ? WO_NOT_SET_UP : woIsMissingTable(e) ? 'Out for Work isn\'t switched on yet. Please ask an admin.' : 'Could not start your work outing. Please try again.');
   }
 }
 
 async function woTimeIn(id) {
+  // With attendance on, coming back is checked at the office first -- the
+  // same as ↩ I'm Back on the round button (js/attendance.js).
+  if (typeof attGuardBack === 'function' && !(await attGuardBack())) return;
   // Optional remark first (js/time-in-remark.js) -- null means Cancel.
   var remark = typeof tiAskRemark === 'function' ? await tiAskRemark() : '';
   if (remark === null) return;

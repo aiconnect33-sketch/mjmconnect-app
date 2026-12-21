@@ -113,14 +113,68 @@
     try {
       ATT.events = (await req('GET', 'attendance_events?staff_email=eq.' + encodeURIComponent(u.email.toLowerCase()) + '&at=gte.' + encodeURIComponent(r[0]) + '&at=lt.' + encodeURIComponent(r[1]) + '&order=at.asc')) || [];
     } catch (e) { ATT.events = []; }
+    // Personal Time Off planned ahead (js/timeoff-plan.js): start any that
+    // are due, and keep today's upcoming ones for the strip.
+    ATT.planned = [];
+    if (typeof tpLoadMine === 'function') {
+      try {
+        await tpLoadMine(u.email);
+        await tpStartDue(u.email);
+        var todayKey = ymdLocal();
+        ATT.planned = tpUpcoming().filter(function (x) { return x.planned_date === todayKey; });
+        tpSchedule(load, 'attendance');
+      } catch (e) { ATT.planned = []; }
+    }
     try { ATT.openWork = typeof woMyOpenOuting === 'function' ? await woMyOpenOuting(u.email) : null; } catch (e) { ATT.openWork = null; }
+    // A planned work outing starting later today: come back when it starts,
+    // so the button turns to I'm Back without anyone tapping.
+    clearTimeout(ATT.woTimer);
+    try {
+      var upW = await req('GET', 'work_outings?staff_email=eq.' + encodeURIComponent(u.email) + '&time_in=is.null&entry_type=neq.voided&time_out=gt.' + encodeURIComponent(new Date().toISOString()) + '&time_out=lt.' + encodeURIComponent(r[1]) + '&order=time_out.asc&limit=1&select=time_out');
+      if (upW && upW[0]) { var msW = new Date(upW[0].time_out).getTime() - Date.now() + 1500; if (msW > 0) ATT.woTimer = setTimeout(load, msW); }
+    } catch (e) {}
     try {
       var p = await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.desc&limit=1');
       ATT.openPersonal = p && p[0] || null;
     } catch (e) { ATT.openPersonal = null; }
+    // Missed Time Off logged for today (shown as "📝 Logged later").
+    try {
+      ATT.backfilled = (await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&entry_type=eq.backfilled&time_out=gte.' + encodeURIComponent(r[0]) + '&time_out=lt.' + encodeURIComponent(r[1]) + '&order=time_out.asc')) || [];
+    } catch (e) { ATT.backfilled = []; }
     await loadMyLeave(u);
+    await reconcileLeave();
     computeState();
     render();
+  }
+  // Going out is recorded when the outing actually starts -- Time Out on the
+  // Time Off form (from the round button or straight from Quick Access), or a
+  // planned one starting by itself -- not when an option is tapped. So an
+  // open outing with no "left" entry yet gets one here, at its Time Out time,
+  // with the location read when the round button was tapped (or now, if
+  // Time Out was just tapped on the Time Off screen).
+  var GONE = ['leave_work', 'leave_personal', 'switch_work', 'switch_personal'];
+  async function reconcileLeave() {
+    var o = ATT.openWork || ATT.openPersonal;
+    if (!o || ATT.reconciling || !last(['clock_in'])) return;
+    var t = new Date(o.time_out);
+    if (t.getTime() > Date.now()) return;
+    var covered = live().some(function (e) { return GONE.indexOf(e.kind) !== -1 && new Date(e.at).getTime() >= t.getTime() - 120000; });
+    if (covered) { ATT.pendingLeave = null; return; }
+    ATT.reconciling = true;
+    try {
+      var isWork = !!ATT.openWork;
+      var pend = ATT.pendingLeave && Date.now() - ATT.pendingLeave.when < 20 * 60000 ? ATT.pendingLeave : null;
+      var kind = (pend && /^switch_/.test(pend.kind) ? 'switch_' : 'leave_') + (isWork ? 'work' : 'personal');
+      var loc = null, extra = { at: t.toISOString() };
+      if (o.planned_time_out) extra.reason = 'As planned';
+      else if (pend) loc = pend.loc;
+      else if (Date.now() - t.getTime() < 10 * 60000) loc = await checkLocation(8000);
+      else extra.reason = 'Time Out on the Time Off screen';
+      if (loc && loc.location !== 'office' && kind.indexOf('leave_') === 0) extra.reason = 'Left from outside the office';
+      if (isWork && o.purpose && kind === 'switch_work') extra.purpose = o.purpose;
+      await record(kind, loc, extra);
+      ATT.pendingLeave = null;
+    } catch (e) {} finally { ATT.reconciling = false; }
   }
   // My own leave today, from the same OPISPRO data as "Today on Leave"
   // (fetchOpisproLeaves: js/tab-leave.js on the staff app, admin.html on the
@@ -188,6 +242,7 @@
     var rows = await req('POST', 'attendance_events', body);
     var row = rows && rows[0] || body;
     ATT.events.push(row);
+    ATT.events.sort(function (a, b) { return new Date(a.at) - new Date(b.at); });
     return row;
   }
 
@@ -255,8 +310,11 @@
     + '.att-trk .lv{background:repeating-linear-gradient(45deg,rgba(255,255,255,.6) 0 4px,rgba(255,255,255,.28) 4px 8px)}'
     + '.att-trk .now{width:3px;top:-3px;bottom:-3px;background:#fff;border-radius:2px;box-shadow:0 0 0 2px rgba(15,110,92,.6)}'
     + '.att-tk{position:relative;height:13px;font-size:10px;opacity:.8;margin-top:4px}.att-tk span{position:absolute;transform:translateX(-50%);white-space:nowrap}.att-tk span.l{transform:none}.att-tk span.r{transform:translateX(-100%)}'
-    + '.att-st .dets{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}'
-    + '.att-st .dets span{font-size:11px;font-weight:700;background:rgba(255,255,255,.16);border-radius:10px;padding:4px 9px}'
+    + '.att-st .line{font-size:12.5px;font-weight:600;opacity:.92;margin-top:10px;line-height:1.45}'
+    + '.att-st .act{display:flex;align-items:center;gap:10px;margin-top:10px;position:relative;z-index:1}'
+    + '.att-st .act button{border:none;background:#fff;font-family:inherit;font-size:12.5px;font-weight:800;border-radius:12px;padding:8px 14px;box-shadow:0 2px 6px rgba(0,0,0,.12);cursor:pointer;color:#0F6E5C}'
+    + '.att-st .act span{font-size:11px;opacity:.85;line-height:1.35}'
+    + '.att-st.notin .act button{background:#0F6E5C;color:#fff}'
     + '.att-st .more{position:relative;z-index:1;font-size:11px;font-weight:700;opacity:.85;margin-top:9px}'
     + '.att-st .lines{background:#fff;color:#111C18;border-radius:14px;padding:4px 12px;margin-top:10px}'
     + '.att-st .note{background:rgba(255,255,255,.95);color:#7A1F1F;border-radius:12px;padding:8px 11px;font-size:11.5px;line-height:1.45;margin-top:10px}'
@@ -346,9 +404,18 @@
       var lastSeg = segs[segs.length - 1], ot = new Date(o.time_out);
       if (ot > lastSeg[1]) { lastSeg[2] = ot; segs.push([ATT.openWork ? 'ow' : 'op', ot, new Date()]); }
     }
+    // Missed Time Off logged later: personal time on top of the work time.
+    (ATT.backfilled || []).forEach(function (b) { segs.push(['op', new Date(b.time_out), new Date(b.time_in), 'bf']); });
     return segs;
   }
-  function workedMin(segs) { return segs.reduce(function (n, x) { return n + (x[0] === 'w' || x[0] === 'ow' ? (x[2] - x[1]) / 60000 : 0); }, 0); }
+  function workedMin(segs) {
+    var w = segs.reduce(function (n, x) { return n + ((x[0] === 'w' || x[0] === 'ow') && !x[3] ? (x[2] - x[1]) / 60000 : 0); }, 0);
+    // Take out logged-later time that falls inside worked time.
+    segs.filter(function (x) { return x[3] === 'bf'; }).forEach(function (b) {
+      segs.forEach(function (x) { if ((x[0] === 'w' || x[0] === 'ow') && !x[3]) { var ov = Math.min(x[2], b[2]) - Math.max(x[1], b[1]); if (ov > 0) w -= ov / 60000; } });
+    });
+    return Math.max(0, w);
+  }
   function lunchMin(segs) { return segs.reduce(function (n, x) { return n + (x[0] === 'lu' ? (x[2] - x[1]) / 60000 : 0); }, 0); }
   function trackHtml(s, segs, showNow) {
     var lv = ATT.leave, h = '';
@@ -388,70 +455,84 @@
     var inE = last(['clock_in']), outE = last(['clock_out']);
     var trial = ATT.settings && ATT.settings.status === 'testers' ? ' · TRIAL' : '';
     var lvChip = lv && lv.type !== 'FULL' ? (lv.type === 'HOURLY' ? '🌴 Hourly leave' : '🌴 ' + lv.type + ': ' + lv.label) : '';
-    var cls = '', k = 'MY ATTENDANCE · TODAY' + trial, big, sub, pill, dets = [], pillCls = '', now = true, bigSm = false;
+    var cls = '', k = 'MY ATTENDANCE · TODAY' + trial, big, sub, pill, line = [], action = null, pillCls = '', now = true, bigSm = false;
+    var lvNote = lv && lv.type !== 'FULL' ? (lv.type === 'HOURLY' ? '🌴 Hourly leave' : '🌴 ' + lv.type + ' leave') : '';
+    // A personal Time Off planned for later today: one tap to change or cancel it.
+    var nextPlan = (ATT.planned || [])[0];
+    var planAction = nextPlan && typeof tpAt === 'function' ? { label: '📅 ' + nextPlan.reason + ' at ' + clock(tpAt(nextPlan)), note: 'Tap to change or cancel', js: 'attOpenTimeOff(\'personal\')' } : null;
     if (ATT.state === 'leave') {
       cls = lv.edo ? 'edo' : 'leave'; k = (lv.edo ? 'EVENT DAY OFF' : 'ON LEAVE TODAY') + trial; big = lv.edo ? 'Event Day Off 🏆' : 'Day off today'; bigSm = true;
       sub = lv.edo ? (lv.event ? lv.event + ' · reward' : 'Your reward day') : lv.label + ' · full day';
-      pill = lv.edo ? '🏆 Full day' : '🌴 Full day'; dets = ['Nothing to clock today', 'Not marked absent']; now = false;
+      pill = lv.edo ? '🏆 Full day' : '🌴 Full day'; line = ['Nothing to clock today', 'not marked absent']; now = false;
     } else if (ATT.state === 'not_in') {
       cls = 'notin';
-      if (lv && lv.type === 'AM') { big = 'Morning leave'; bigSm = true; sub = lv.label + ' · AM half day · come in by 1:30 PM'; pill = '🌴 AM leave'; pillCls = 'lv'; dets = ['Not late until 1:30 PM', 'No lunch break today']; }
+      if (lv && lv.type === 'AM') { big = 'Morning leave'; bigSm = true; sub = lv.label + ' · AM half day · come in by 1:30 PM'; pill = '🌴 AM leave'; pillCls = 'lv'; line = ['Not late until 1:30 PM', 'no lunch break today']; }
       else if (new Date().getDay() === 0) { big = 'Sunday'; bigSm = true; sub = 'No work today'; pill = clock(new Date()); }
       else {
         big = 'Not clocked in'; bigSm = true; sub = 'Work starts ' + hm(s.start) + ' · tap ▶ Clock In at the office'; pill = clock(new Date());
-        dets = [s.sat ? 'Sat 8:00 AM – 12:00 PM' : lv && lv.type === 'PM' ? '8:00 AM – 12:00 PM · PM leave' : 'Mon–Fri 8:00 AM – 4:30 PM'];
-        if (lvChip && !(lv.type === 'PM')) dets.push(lvChip);
+        line = [s.sat ? 'Sat 8:00 AM – 12:00 PM' : lv && lv.type === 'PM' ? '🌴 PM leave · work 8:00 AM – 12:00 PM' : 'Mon–Fri 8:00 AM – 4:30 PM'];
+        if (lvNote && lv.type === 'HOURLY') line.push(lvNote);
       }
+      action = planAction;
     } else if (ATT.state === 'lunch') {
       var left = lunchLeftMin(), o = lunchOut();
       cls = left < 0 ? 'over' : 'lunch'; k = 'ON LUNCH' + trial;
       big = left < 0 ? dur(-left) + '<small>over</small>' : dur(left) + '<small>left</small>';
       sub = 'Back by ' + clock(new Date(new Date(o.at).getTime() + LUNCH_MIN * 60000)) + ' · left ' + clock(o.at);
-      pill = '🍽 Lunch'; dets = ['In ' + clock(inE.at), 'Worked ' + dur(worked)];
+      pill = '🍽 Lunch'; line = ['In ' + clock(inE.at), dur(worked) + ' worked'];
+      action = planAction;
     } else if (ATT.state === 'out') {
       var ou = ATT.openWork || ATT.openPersonal;
       cls = 'out'; k = (ATT.openWork ? 'OUT FOR WORK' : 'PERSONAL TIME OFF') + trial;
       big = dur((Date.now() - new Date(ou.time_out).getTime()) / 60000) + '<small>out</small>';
-      sub = 'Since ' + clock(ou.time_out) + (ATT.openWork && ATT.openWork.purpose ? ' · ' + ATT.openWork.purpose : '');
-      pill = ATT.openWork ? '💼 Work' : '🚶 Personal'; dets = ['In ' + clock(inE.at), 'Worked ' + dur(worked), 'Tap ↩ I’m Back when you return'];
+      var what = ATT.openWork ? ATT.openWork.purpose : ATT.openPersonal.reason;
+      sub = 'Since ' + clock(ou.time_out) + (ou.planned_time_out ? ' (as planned)' : '') + (what ? ' · ' + what : '');
+      pill = ATT.openWork ? '💼 Work' : '🚶 Personal'; line = ['In ' + clock(inE.at), dur(worked) + ' worked'];
+      if (ATT.openPersonal && typeof tpCanDidntGo === 'function' && tpCanDidntGo(ATT.openPersonal))
+        action = { label: '✕ Didn’t go? Cancel', note: 'No charge · until ' + tpDidntGoUntil(ATT.openPersonal), js: 'tpDidntGo(' + ATT.openPersonal.id + ')', color: '#1F63B0' };
     } else if (ATT.state === 'done') {
       cls = 'done'; k = 'DONE FOR TODAY' + (lv && lv.type === 'PM' ? ' · PM LEAVE' : '') + trial; now = false;
       big = dur(worked) + '<small>worked</small>';
       var lm = lunchMin(segs);
       sub = clock(inE.at) + ' – ' + clock(outE.at) + (lm ? ' · lunch ' + dur(lm) : '') + (lv && lv.type === 'AM' ? ' · AM leave' : '');
       pill = '✓ Done';
-      if (lvChip) dets.push(lvChip);
-      dets.push('In: ' + whereText(inE).replace(' from the pin', ''));
-      if (lv && lv.type === 'PM') dets.push('Not counted as leaving early');
-      else dets.push('Out: ' + whereText(outE).replace(' from the pin', ''));
+      line = ['In: ' + whereText(inE).replace(' from the pin', '').replace(' · ', ' ')];
+      line.push(lv && lv.type === 'PM' ? 'PM leave, not leaving early' : 'Out: ' + whereText(outE).replace(' from the pin', '').replace(' · ', ' '));
     } else { // in
       big = clock(inE.at) + '<small>clocked in</small>'; sub = whereText(inE);
       pill = inE.status === 'pending' ? '⏳ Pending' : '✓ At work';
-      if (lvChip) dets.push(lvChip);
-      dets.push('Worked ' + dur(worked));
-      dets.push(lv && lv.type === 'PM' ? 'Clock out at 12:00 PM' : 'Clock out from ' + hm(s.end));
-      if (!s.lunch && !s.sat) dets.push('No lunch break today');
+      if (lvNote) line.push(lvNote);
+      line.push(dur(worked) + ' worked');
+      line.push(lv && lv.type === 'PM' ? 'Clock out at 12:00 PM' : 'Clock out from ' + hm(s.end));
+      if (!s.lunch && !s.sat) line.push('no lunch today');
+      action = planAction;
     }
     var lines = live().map(function (e) {
       var chip = e.location === 'office' ? '<span class="att-chip att-c-ok">📍 Office · ' + e.distance_m + ' m</span>'
         : e.location === 'outside' ? '<span class="att-chip att-c-amb">📍 ' + fmtDist(e.distance_m) + (e.reason ? ' · ' + esc(e.reason) : '') + '</span>'
-        : e.location === 'not_checked' ? '<span class="att-chip att-c-grey">from outside</span>'
+        : e.location === 'not_checked' ? '<span class="att-chip att-c-grey">' + (e.reason === 'As planned' ? '📅 as planned' : 'from outside') + '</span>'
         : '<span class="att-chip att-c-grey">? Location unknown</span>';
       if (e.status === 'pending') chip = '<span class="att-chip att-c-amb">⏳ Waiting for HR</span>';
       if (e.status === 'approved') chip = '<span class="att-chip att-c-ok">✓ Confirmed by HR</span>';
-      return '<div class="att-line"><span class="tt">' + clock(e.at) + '</span><span class="ww">' + esc(kindLabel(e)) + '</span>' + chip + '</div>';
-    }).join('');
+      return { at: new Date(e.at), html: '<div class="att-line"><span class="tt">' + clock(e.at) + '</span><span class="ww">' + esc(kindLabel(e)) + '</span>' + chip + '</div>' };
+    }).concat((ATT.backfilled || []).map(function (b) {
+      return { at: new Date(b.time_out), html: '<div class="att-line"><span class="tt">' + clock(b.time_out) + '</span><span class="ww">📝 Logged later · ' + esc(b.reason) + ' until ' + clock(b.time_in) + '</span><span class="att-chip att-c-grey">no location</span></div>' };
+    })).sort(function (x, y) { return x.at - y.at; });
+    var tapCount = lines.length;
+    lines = lines.map(function (x) { return x.html; }).join('');
     var rejected = ATT.events.filter(function (e) { return e.status === 'rejected'; });
     c.innerHTML = '<div class="att-st ' + cls + '" onclick="attToggleLines(event)">'
       + '<div class="k">' + k + '</div>'
       + '<div class="row"><div><div class="big' + (bigSm ? ' sm' : '') + '">' + big + '</div><div class="sub">' + esc(sub) + '</div></div><div class="pill ' + pillCls + '">' + esc(pill) + '</div></div>'
       + trackHtml(s, segs, now)
-      + (dets.length ? '<div class="dets">' + dets.map(function (d) { return '<span>' + esc(d) + '</span>'; }).join('') + '</div>' : '')
+      + (line.length ? '<div class="line">' + esc(line.join('  ·  ')) + '</div>' : '')
+      + (action ? '<div class="act"><button onclick="event.stopPropagation();' + action.js + '"' + (action.color ? ' style="color:' + action.color + '"' : '') + '>' + esc(action.label) + '</button><span>' + esc(action.note) + '</span></div>' : '')
       + (rejected.length ? '<div class="note">HR couldn’t confirm your ' + esc(kindLabel(rejected[0]).toLowerCase()) + ' at ' + clock(rejected[0].at) + '. Please speak to HR.</div>' : '')
-      + (lines ? (ATT.showLines ? '<div class="lines">' + lines + '</div><div class="more">▴ Hide today’s taps</div>' : '<div class="more">▾ Today’s taps (' + live().length + ')</div>') : '')
+      + (lines ? (ATT.showLines ? '<div class="lines">' + lines + '</div><div class="more">▴ Hide today’s taps</div>' : '<div class="more">▾ Today’s taps (' + tapCount + ')</div>') : '')
       + '</div>';
   }
   window.attToggleLines = function () { ATT.showLines = !ATT.showLines; renderHomeCard(); };
+  window.attOpenTimeOff = function (side) { openTimeOff(side); };
   function fmtDist(m) { return m == null ? '?' : m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
   function kindLabel(e) {
     return { clock_in: 'Clocked in', clock_out: 'Clocked out', lunch_out: 'Out for lunch', lunch_back: 'Back from lunch', leave_work: 'Out for work', leave_personal: 'Personal time off', back: 'I’m back', switch_lunch: '→ Lunch', switch_work: '→ Out for work', switch_personal: '→ Personal time' }[e.kind] || e.kind;
@@ -556,6 +637,10 @@
   // Ends the open Out for Work / personal Time Off with the existing Time In
   // (which asks for the optional remark and applies the Time Off limits).
   async function endOpenOuting() {
+    ATT.inBack = true; // attGuardBack lets this Time In through
+    try { return await endOpenOutingInner(); } finally { ATT.inBack = false; }
+  }
+  async function endOpenOutingInner() {
     var u = ATT.me || me();
     if (ATT.openWork && typeof woTimeIn === 'function') {
       await woTimeIn(ATT.openWork.id);
@@ -576,7 +661,7 @@
   function goingOutSheet() {
     var sat = isSaturday(), lunchOk = lunchAllowedNow(), half = ATT.leave && (ATT.leave.type === 'AM' || ATT.leave.type === 'PM');
     var lunchSub = sat ? 'No lunch break on Saturday' : half ? 'No lunch break on a half day' : lunchTakenToday() ? 'Already taken today' : minsOfDay() < LUNCH_FROM ? 'From 11:00 AM' : minsOfDay() >= LUNCH_TO ? 'Lunch window was 11:00 AM – 2:00 PM' : 'Up to 1½ hours';
-    sheet('<h4>Going out?</h4><p>Leaving is recorded with your location.</p>'
+    sheet('<h4>Going out?</h4><p>Your location is noted now. Work and personal time are recorded when you tap Time Out on the next screen.</p>'
       + opt('🍽', 'Lunch', lunchSub, 'attLeave(\'lunch_out\')', !lunchOk, '#FFF6E5')
       + opt('💼', 'Out for work', 'Fill in where to & what for on the next screen', 'attLeave(\'leave_work\')', false, '#EEEDFE')
       + opt('🚶', 'Personal time off', 'Counts in your 4 hours this month', 'attLeave(\'leave_personal\')', false)
@@ -587,11 +672,17 @@
     ATT.busy = true; checking(kind === 'lunch_out' ? 'Out for lunch' : 'Going out');
     var r = await checkLocation(10000);
     ATT.busy = false;
+    if (kind !== 'lunch_out') {
+      // Out for work / personal: nothing is saved yet. The location is kept
+      // and recorded once Time Out is tapped on the form (reconcileLeave).
+      ATT.pendingLeave = { kind: kind, loc: r, when: Date.now() };
+      closeSheet();
+      openTimeOff(kind === 'leave_work' ? 'work' : 'personal');
+      return;
+    }
     try { await record(kind, r, r.location === 'office' ? {} : { reason: 'Left from outside the office' }); } catch (e) { alert('Could not save. Please try again.'); closeSheet(); return; }
     computeState(); render();
-    if (kind === 'lunch_out') { done('Out for lunch · ' + clock(new Date()), 'Back by ' + clock(new Date(Date.now() + LUNCH_MIN * 60000))); return; }
-    closeSheet();
-    openTimeOff(kind === 'leave_work' ? 'work' : 'personal');
+    done('Out for lunch · ' + clock(new Date()), 'Back by ' + clock(new Date(Date.now() + LUNCH_MIN * 60000)));
   };
   function openTimeOff(kindSide) {
     if (isAdminPage()) { if (typeof switchTabByName === 'function') switchTabByName('timeoff'); }
@@ -606,28 +697,41 @@
       + opt('✓', 'I’m back at the office', 'Location checked', 'attBack()', false, '#E3F2EC')
       + opt('🍽', 'Going for lunch from here', lunchAllowedNow() ? 'Lunch 1½ hours starts now' : (isSaturday() ? 'No lunch break on Saturday' : !sched().lunch ? 'No lunch break on a half day' : lunchTakenToday() ? 'Already taken today' : 'Only between 11:00 AM and 2:00 PM'), 'attSwitch(\'switch_lunch\')', !lunchAllowedNow(), '#FFF6E5')
       + (onWork ? opt('🚶', 'Continue with personal time', 'Only this part counts in your 4 hours', 'attSwitch(\'switch_personal\')', false)
-                : opt('💼', 'Switch to work from here', 'Needs where to & what for · HR will see it', 'attSwitchWork()', false, '#EEEDFE'))
+                : opt('💼', 'Switch to work from here', 'Fill in where to & what for on the next screen · HR will see it', 'attSwitchWork()', false, '#EEEDFE'))
       + opt('🏠', 'Clock out from here', 'End of day outside, e.g. estate trip', 'attClockOut()', false, '#FCEBEB')
       + '<button class="att-btn ghost" onclick="attClose()">Cancel</button>');
   }
   window.attBack = function () { needOffice('back', 'I’m back'); };
-  window.attSwitch = async function (kind, purpose) {
+  // Time In on the Time Off screens (personal and 💼 Work) goes through the
+  // same office check as ↩ I'm Back. Returns true when the Time In may go
+  // ahead as normal (attendance off for this person, not out, or it's the
+  // round button itself ending the outing).
+  window.attGuardBack = async function () {
+    if (ATT.inBack || ATT.state === 'hidden') return true;
+    try { await load(); } catch (e) { return true; }
+    if (ATT.state !== 'out') return true;
+    needOffice('back', 'I’m back');
+    return false;
+  };
+  window.attSwitch = async function (kind) {
     ATT.busy = true; checking('Switching');
     var r = await checkLocation(8000); // recorded, never blocks
     ATT.busy = false; closeSheet();
     var ok = await endOpenOuting();
     if (!ok) return;
-    try { await record(kind, r, purpose ? { purpose: purpose } : {}); } catch (e) { alert('Could not save. Please try again.'); return; }
+    if (kind !== 'switch_lunch') {
+      // The new outing is recorded at its Time Out on the form, with this
+      // location (reconcileLeave). Where to & what for is asked there.
+      ATT.pendingLeave = { kind: kind, loc: r, when: Date.now() };
+      computeState(); render();
+      openTimeOff(kind === 'switch_work' ? 'work' : 'personal');
+      return;
+    }
+    try { await record(kind, r, {}); } catch (e) { alert('Could not save. Please try again.'); return; }
     computeState(); render();
-    if (kind === 'switch_lunch') done('On lunch since ' + clock(new Date()), 'Back by ' + clock(new Date(Date.now() + LUNCH_MIN * 60000)));
-    else openTimeOff(kind === 'switch_work' ? 'work' : 'personal');
+    done('On lunch since ' + clock(new Date()), 'Back by ' + clock(new Date(Date.now() + LUNCH_MIN * 60000)));
   };
-  window.attSwitchWork = function () {
-    sheet('<h4>Switch to work from here</h4><p>Where to &amp; what for? Your personal time ends now. HR will see this switch with your location.</p>'
-      + '<input class="att-in" id="att-purpose" maxlength="200" placeholder="e.g. Public Bank — company deposit">'
-      + '<button class="att-btn" onclick="var v=document.getElementById(\'att-purpose\').value.trim(); if(!v){alert(\'Please say where to and what for.\');return;} attSwitch(\'switch_work\', v)">Switch to work</button>'
-      + '<button class="att-btn ghost" onclick="attClose()">Cancel</button>');
-  };
+  window.attSwitchWork = function () { attSwitch('switch_work'); };
 
   // Clock out: at the office it's done; outside it needs a reason.
   window.attClockOut = async function () {

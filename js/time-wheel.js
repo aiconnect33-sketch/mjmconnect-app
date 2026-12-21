@@ -87,7 +87,7 @@
   }
   // Fields where "now" is a natural answer get a 🕑 Now button.
   function wantsNow(el) {
-    return /^(wo-new-time|wo-ed-\d+-time|timeoff-custom-time|admin-timeoff-custom-time)$/.test(el.id || '');
+    return /^(wo-new-time|wo-ed-\d+-time|timeoff-custom-time|admin-timeoff-custom-time|timeoff-time|admin-timeoff-time|tp-ch-\d+-time)$/.test(el.id || '');
   }
   function titleOf(el) {
     if (el.dataset.twTitle) return el.dataset.twTitle;

@@ -30,6 +30,14 @@ The same function also sends the **Event Day Off** notifications (see
 "Your Event Day Off was moved" (HR changed the date) and the two "expires
 soon" reminders (10 days and 3 days before "Must be used by").
 
+It also handles **personal Time Off planned ahead** (Time Off → 🚶 Personal
+with a later time): *"🚶 Your Time Off starts at 3:00 PM. Clinic appointment.
+Not going, or need a different time? Tap to change or cancel."* 10 minutes
+before, and at the planned time the trip starts by itself (it becomes a
+normal Time Off record, charged from then). Needs the two columns in
+`docs/timeoff-plan-ahead.sql`; until then those steps report `planError` and
+everything else keeps working.
+
 A small timed job (pg_cron) calls the `work-outing-reminders` Edge Function
 every minute. Each call only sends what's due and marks it as sent, so
 nothing is ever sent twice.
@@ -462,14 +470,57 @@ async function eventDayOffSteps(now: Date, result: Record<string, number>) {
   }
 }
 
+// 8-9. Personal Time Off planned ahead (time_off_reminders; see
+//      docs/timeoff-plan-ahead.sql and js/timeoff-plan.js).
+type Plan = { id: number; staff_name: string; staff_email: string; reason: string; planned_date: string; planned_time: string; created_at: string | null; start_reminded_at: string | null };
+function planAt(p: Plan): Date { return new Date(p.planned_date + 'T' + String(p.planned_time).slice(0, 5) + ':00+08:00'); }
+
+async function personalPlanSteps(now: Date, result: Record<string, number>) {
+  const today = myToday(now);
+  const plans: Plan[] = await rest('GET', 'time_off_reminders?used=eq.false&planned_date=gte.' + addDays(today, -1) + '&planned_date=lte.' + today
+    + '&select=id,staff_name,staff_email,reason,planned_date,planned_time,created_at,start_reminded_at') || [];
+  for (const p of plans) {
+    const at = planAt(p), ms = at.getTime() - now.getTime();
+    // 8. "Your Time Off starts at 3:00 PM" -- 10 minutes before, only if it
+    //    was planned at least 10 minutes ahead. A changed time clears
+    //    start_reminded_at, so the new time is reminded again.
+    if (ms > 0) {
+      if (ms > HEADS_UP_MS || p.start_reminded_at) continue;
+      if (p.created_at && new Date(p.created_at).getTime() > at.getTime() - HEADS_UP_MS) continue;
+      const claimed = await rest('PATCH', 'time_off_reminders?id=eq.' + p.id + '&used=eq.false&start_reminded_at=is.null', { start_reminded_at: now.toISOString() });
+      if (!claimed || !claimed.length) continue;
+      result.personalSoon++;
+      result.sent += await pushTo(p.staff_email, {
+        title: '🚶 Your Time Off starts at ' + myClock(at.toISOString()),
+        body: short(p.reason, 80) + '. Not going, or need a different time? Tap to change or cancel.',
+        url: './?open=timeoff', tag: 'to-start-' + p.id,
+      });
+      continue;
+    }
+    // 9. Start time reached: it becomes a normal Time Off record. The app does
+    //    the same when it's opened; claiming (used false -> true) first means
+    //    only one of them ever does. Never back-dated into an earlier day, and
+    //    not while they're already out (it waits until that one ends).
+    if (myDateOf(at.toISOString()) !== today) { await rest('PATCH', 'time_off_reminders?id=eq.' + p.id + '&used=eq.false', { used: true }); continue; }
+    const openP = await rest('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(p.staff_email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&select=id&limit=1') || [];
+    if (openP.length) continue;
+    const openW = await rest('GET', 'work_outings?staff_email=eq.' + encodeURIComponent(p.staff_email) + '&time_in=is.null&entry_type=neq.voided&time_out=lte.' + encodeURIComponent(now.toISOString()) + '&select=id&limit=1') || [];
+    if (openW.length) continue;
+    const claimed = await rest('PATCH', 'time_off_reminders?id=eq.' + p.id + '&used=eq.false', { used: true });
+    if (!claimed || !claimed.length) continue;
+    await rest('POST', 'time_off_records', { staff_name: p.staff_name, staff_email: p.staff_email, reason: p.reason, time_out: at.toISOString(), planned_time_out: at.toISOString() });
+    result.personalStarted++;
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders() });
   const now = new Date();
   const nowIso = encodeURIComponent(now.toISOString());
   const lateIso = encodeURIComponent(new Date(now.getTime() - LATE_LIMIT_MS).toISOString());
   const open = 'time_in=is.null&entry_type=neq.voided';
-  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, sent: 0 };
-  let edoError = '';
+  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, sent: 0 };
+  let edoError = '', planError = '';
 
   try {
     // 1. Planned outings starting in the next 10 minutes. Only ones planned
@@ -518,7 +569,10 @@ Deno.serve(async (req) => {
     // 4-7. Event Day Off.
     try { await eventDayOffSteps(now, result); } catch (e) { edoError = String(e); }
 
-    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
+    // 8-9. Personal Time Off planned ahead.
+    try { await personalPlanSteps(now, result); } catch (e) { planError = String(e); }
+
+    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: String(e), ...result }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   }
