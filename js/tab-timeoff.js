@@ -187,6 +187,15 @@ async function loadTimeOff() {
     (nameMapRows || []).forEach(function (p) { if (p.email && p.full_name) timeoffNameMap[p.email.toLowerCase()] = p.full_name; });
   } catch (e) { timeoffNameMap = {}; }
 
+  // Personal Time Off planned ahead (js/timeoff-plan.js): start any whose
+  // time has come before anything below reads time_off_records, and come
+  // back by itself when the next one is due.
+  if (typeof tpLoadMine === 'function' && me.email && !timeoffNotLiveYet()) {
+    await tpLoadMine(me.email);
+    await tpStartDue(me.email);
+    tpSchedule(loadTimeOff);
+  }
+
   // ── HOME TAB: who's currently out, team-wide (same pattern as Leave/Estate Trip) ──
   var homeEl = document.getElementById('home-timeoff-today');
   if (homeEl) {
@@ -239,11 +248,6 @@ async function loadTimeOff() {
     if (!allRecords) allRecords = [];
     var myRecords = allRecords.filter(function (r) { return r.staff_email && r.staff_email.toLowerCase() === myEmailLow; });
 
-    var url3 = SURL + '/rest/v1/time_off_reminders?staff_email=eq.' + encodeURIComponent(me.email)
-      + '&used=eq.false&planned_date=lte.' + today + '&order=planned_date.asc&limit=5';
-    var res3 = await fetch(url3, { headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY } });
-    var dueReminders = await res3.json();
-    if (!dueReminders) dueReminders = [];
 
     // A record pending cancellation is no longer "open" for Time In purposes
     // -- the staff is done acting on it; it just sits waiting for HR.
@@ -256,7 +260,14 @@ async function loadTimeOff() {
     timeoffState.canManageAll = typeof hasEditPermission === 'function' && hasEditPermission('timeoff');
     timeoffState.monthlyTriggers = timeoffComputeMonthlyTriggers(allRecords);
 
-    if (statusEl) statusEl.innerHTML = timeoffApprovalToastHtml(myRecords) + renderTimeOffStatus(openRecord, monthlyMinutes, dueReminders);
+    if (statusEl) {
+      // Keep what's being typed in the form if this is just a refresh.
+      var keep = {};
+      ['timeoff-reason', 'timeoff-date', 'timeoff-time'].forEach(function (k) { var el = document.getElementById(k); if (el && el.value) keep[k] = el.value; });
+      statusEl.innerHTML = timeoffApprovalToastHtml(myRecords) + renderTimeOffStatus(openRecord, monthlyMinutes);
+      Object.keys(keep).forEach(function (k) { var el = document.getElementById(k); if (el) el.value = keep[k]; });
+      if (!openRecord && typeof tpInitForm === 'function') tpInitForm('staff');
+    }
     if (mineEl) mineEl.innerHTML = renderTimeOffMineSection();
     if (overviewEl) overviewEl.innerHTML = timeoffState.canManageAll ? renderTimeOffOverview(allRecords) : '';
     if (allEl) allEl.innerHTML = renderTimeOffAllSection();
@@ -318,6 +329,21 @@ var timeoffCreditsState = { mine: [], highlight: null, openPending: false };
     setTimeout(function () {
       if (typeof switchNav === 'function') switchNav('timeoff');
       if (typeof loadTimeOff === 'function') loadTimeOff();
+    }, 0);
+  });
+})();
+
+// ── opened from a planned Time Off reminder (?open=timeoff) ──
+// "Your Time Off starts at 3:00 PM" (work-outing-reminders Edge Function):
+// goes to Time Off → 🚶 Personal, where the plan can be changed or cancelled.
+(function () {
+  if (!/[?&]open=timeoff\b/.test(window.location.search)) return;
+  try { history.replaceState(history.state, '', window.location.pathname + window.location.hash); } catch (e) {}
+  window.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () {
+      if (typeof switchNav === 'function') switchNav('timeoff');
+      if (typeof loadTimeOff === 'function') loadTimeOff();
+      setTimeout(function () { if (typeof woSwitchKind === 'function') woSwitchKind('personal'); }, 300);
     }, 0);
   });
 })();
@@ -485,7 +511,7 @@ function dismissTimeOffApprovalToast(id) {
   if (el) el.remove();
 }
 
-function renderTimeOffStatus(openRecord, monthlyMinutes, dueReminders) {
+function renderTimeOffStatus(openRecord, monthlyMinutes) {
   var pct = Math.min(100, Math.round((monthlyMinutes / TIMEOFF_MONTHLY_CAP_MIN) * 100));
   var mCls = monthlyMinutes > TIMEOFF_MONTHLY_CAP_MIN ? 'over' : (monthlyMinutes >= TIMEOFF_NEAR_LIMIT_MIN ? 'warn' : '');
   var meter = '<div class="to-meter-card">'
@@ -539,9 +565,10 @@ function renderTimeOffStatus(openRecord, monthlyMinutes, dueReminders) {
       html += '<div class="to-out-banner">'
         + '<div class="to-status-line"><span class="to-pulse-dot"></span>YOU\'RE CURRENTLY OUT</div>'
         + '<div class="to-reason-line">' + escHtml(openRecord.reason) + '</div>'
-        + '<div class="to-time-line">Out since ' + formatClock(out) + ' · ' + elapsedLabel + ' so far</div>'
+        + '<div class="to-time-line">Out since ' + formatClock(out) + (openRecord.planned_time_out ? ' (as planned)' : '') + ' · ' + elapsedLabel + ' so far</div>'
         + '<div class="to-charge-pill">⏱ ' + formatChargedHours(charged) + ' will be charged if you Time In now</div>'
         + '<button class="book-btn-primary" style="background:var(--green-dark);margin-bottom:0;" onclick="timeInNow(' + openRecord.id + ')">✓ I\'m Back — Time In</button>'
+        + (typeof tpDidntGoHtml === 'function' ? tpDidntGoHtml(openRecord, 'staff') : '')
         + '</div>';
     }
   } else if (notLive) {
@@ -551,34 +578,13 @@ function renderTimeOffStatus(openRecord, monthlyMinutes, dueReminders) {
       + '<button class="book-btn-primary" style="margin-bottom:0;" disabled>🚶 Time Out Now</button>'
       + '</div>';
   } else {
-    html += '<div class="card">'
-      + '<div class="book-form-group"><label class="book-form-label">Reason</label>'
-      + '<input class="book-form-input" id="timeoff-reason" placeholder="e.g. Bank errand, clinic appointment..."></div>'
-      + '<div id="timeoff-now-row">'
-      + '<button class="book-btn-primary" onclick="timeOutNow()">🚶 Time Out Now</button>'
-      + '<div class="to-time-toggle" onclick="showTimeOffCustomTime()">⏱ Or key in a time instead</div>'
-      + '</div>'
-      + '<div id="timeoff-custom-row" style="display:none;">'
-      + '<div class="book-form-group"><label class="book-form-label">Time Out At</label>'
-      + '<input class="book-form-input" type="time" id="timeoff-custom-time"></div>'
-      + '<button class="book-btn-primary" onclick="timeOutAtCustomTime()">🚶 Confirm Time Out</button>'
-      + '<div class="to-time-toggle" onclick="hideTimeOffCustomTime()">↺ Use current time instead</div>'
-      + '</div>'
-      + '</div>';
+    // Reason + Date + Time Out (js/timeoff-plan.js): now, earlier today, or
+    // planned for later.
+    html += tpFormHtml('staff');
   }
 
-  dueReminders.forEach(function (r) {
-    var disabled = !!openRecord;
-    html += '<div class="to-out-banner" style="border-color:var(--amber-text);background:var(--amber-bg);' + (disabled ? 'opacity:0.65;' : '') + '">'
-      + '<div class="to-status-line" style="color:var(--amber-text);"><span class="to-pulse-dot" style="background:var(--amber-text);"></span>UPCOMING — ' + escHtml(r.planned_time.slice(0, 5)) + '</div>'
-      + '<div class="to-reason-line">' + escHtml(r.reason) + '</div>'
-      + '<div class="to-time-line">Planned ahead · tap below when you actually leave</div>'
-      + (disabled
-        ? '<button class="book-btn-primary" style="background:var(--text-light);margin-bottom:0;" disabled>🚫 Time In your other one first</button>'
-        : '<button class="book-btn-primary" style="background:var(--blue-text);margin-bottom:0;" onclick="convertReminder(' + r.id + ')">🚶 Time Out Now</button>')
-      + '<button class="book-btn-ghost" style="border-color:var(--red-text);color:var(--red-text);margin-top:2px;" onclick="cancelReminder(' + r.id + ')">✕ Cancel — not taking this Time Off</button>'
-      + '</div>';
-  });
+  // 📅 Planned ahead, not started yet.
+  if (typeof tpUpcomingHtml === 'function') html += tpUpcomingHtml('staff', !!openRecord);
 
   return html;
 }
@@ -951,10 +957,15 @@ async function startTimeOff(timeOutDate) {
       reason: reason, time_out: timeOutDate.toISOString()
     });
     loadTimeOff();
+    if (typeof attReload === 'function') attReload(); // the round button follows (js/attendance.js)
   } catch (e) { alert('Could not start Time Off. Please try again.'); }
 }
 
 async function timeInNow(id) {
+  // With attendance on, coming back is checked at the office first -- the
+  // same as ↩ I'm Back on the round button (js/attendance.js), which then
+  // calls this again to record the Time In.
+  if (typeof attGuardBack === 'function' && !(await attGuardBack())) return;
   // Optional remark first (js/time-in-remark.js) -- null means Cancel.
   var remark = typeof tiAskRemark === 'function' ? await tiAskRemark() : '';
   if (remark === null) return;
@@ -1112,6 +1123,7 @@ async function convertReminder(id) {
     });
     await sbWrite('PATCH', 'time_off_reminders', { used: true }, 'id=eq.' + id);
     loadTimeOff();
+    if (typeof attReload === 'function') attReload();
   } catch (e) { alert('Could not start this Time Off. Please try again.'); }
 }
 
@@ -1150,6 +1162,10 @@ async function saveBackfillEntry() {
   var timeIn  = new Date(date + 'T00:00:00'); timeIn.setHours(parseInt(inParts[0], 10), parseInt(inParts[1], 10));
   if (timeIn <= timeOut) { alert('Time In must be after Time Out.'); return; }
   var duration = timeoffMinutesBetween(timeOut, timeIn);
+  if (typeof tpMissedCheck === 'function') {
+    var problem = await tpMissedCheck(me.email, timeOut, timeIn);
+    if (problem) { alert(problem); return; }
+  }
   try {
     var created = await sbWrite('POST', 'time_off_records', {
       staff_name: me.name || me.email, staff_email: me.email,
@@ -1158,6 +1174,7 @@ async function saveBackfillEntry() {
     });
     hideBackfillForm();
     loadTimeOff();
+    if (typeof attReload === 'function') attReload();
     var newRecord = created && created[0];
     if (newRecord) {
       var monthStart = localDateStr().slice(0, 8) + '01';

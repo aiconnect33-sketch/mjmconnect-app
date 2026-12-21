@@ -49,6 +49,7 @@
     + '.aa-chip{font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:10px;white-space:nowrap}'
     + '.aa-ok{background:#E3F2EC;color:#0F6E5C}.aa-amb{background:#FFF6E5;color:#854F0B}.aa-no{background:#FCEBEB;color:#A32D2D}.aa-grey{background:#EEF2F0;color:#70827D}.aa-blue{background:#E8F2FC;color:#1F63B0}'
     + '.aa-tl{padding:4px 0 8px 40px;font-size:11.5px}.aa-tl div{display:flex;gap:8px;padding:3px 0;align-items:center}.aa-tl .t{flex:0 0 66px;font-weight:700}'
+    + '.aa-del{border:1px solid #E7B4B4;background:#fff;color:#A32D2D;border-radius:8px;width:26px;height:24px;font-size:12px;cursor:pointer;flex-shrink:0;padding:0}'
     + '.aa-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}'
     + '.aa-in{border:1px solid #C3D2CB;border-radius:9px;padding:7px 10px;font-size:12.5px;font-family:inherit;background:#fff;color:inherit}'
     + '.aa-lbl{font-size:10.5px;font-weight:700;color:var(--text2,#5F6F69);text-transform:uppercase;letter-spacing:.04em;margin:10px 0 5px}'
@@ -87,6 +88,12 @@
     var a = new Date(A.day + 'T00:00:00'), z = new Date(a); z.setDate(z.getDate() + 1);
     try { A.events = (await req('GET', 'attendance_events?at=gte.' + encodeURIComponent(a.toISOString()) + '&at=lt.' + encodeURIComponent(z.toISOString()) + '&order=at.asc&limit=5000')) || []; } catch (e) { A.events = []; }
     A.leaves = (await leavesFor(A.day, 1))[A.day] || {};
+    // Missed Time Off logged later for this day (no location: typed in afterwards).
+    A.backfilled = {};
+    try {
+      var bf = (await req('GET', 'time_off_records?entry_type=eq.backfilled&time_out=gte.' + encodeURIComponent(a.toISOString()) + '&time_out=lt.' + encodeURIComponent(z.toISOString()) + '&order=time_out.asc')) || [];
+      bf.forEach(function (r) { var k = (r.staff_email || '').toLowerCase(); (A.backfilled[k] = A.backfilled[k] || []).push(r); });
+    } catch (e) {}
   }
   // Leave from OPISPRO (fetchOpisproLeaves in admin.html), per day per email:
   // { 'YYYY-MM-DD': { email: { type: FULL|AM|PM|HOURLY, label } } }.
@@ -135,6 +142,7 @@
     if (s.status === 'testers') list = (s.testers || []).map(function (e) { return e.toLowerCase(); });
     else if (s.status === 'everyone') list = A.profiles.map(function (p) { return (p.email || '').toLowerCase(); }).filter(Boolean);
     A.events.forEach(function (e) { if (list.indexOf(e.staff_email) === -1) list.push(e.staff_email); });
+    Object.keys(A.backfilled || {}).forEach(function (k) { if (list.indexOf(k) === -1) list.push(k); });
     return list;
   }
   // Working day: a special day decides; Sunday never; otherwise at least
@@ -204,7 +212,9 @@
     var rows = list.map(function (email) {
       var evs = byStaff[email] || [];
       var pd = personDay(evs, info, isPast, A.leaves[email]);
-      return { email: email, name: nameOf(email), evs: evs, pd: pd };
+      var bfs = (A.backfilled || {})[email] || [];
+      bfs.forEach(function (b) { pd.flags.push({ text: '📝 Logged later ' + clock(b.time_out) + '–' + clock(b.time_in), cls: 'aa-blue' }); });
+      return { email: email, name: nameOf(email), evs: evs, pd: pd, bfs: bfs };
     }).sort(function (a, b) { return a.name.localeCompare(b.name); });
     var counts = { all: rows.length, flagged: 0, notin: 0, outside: 0 };
     rows.forEach(function (r) {
@@ -231,10 +241,15 @@
       var chips = r.pd.flags.length ? r.pd.flags.map(function (f) { return '<span class="aa-chip ' + f.cls + '">' + esc(f.text) + '</span>'; }).join('')
         : s.in ? '<span class="aa-chip aa-ok">✓ OK</span>' : '<span class="aa-chip aa-grey">—</span>';
       var open = A.open[r.email];
-      var tl = open ? '<div class="aa-tl">' + (r.evs.length ? r.evs.map(function (e) {
-        var where = e.location === 'office' ? '📍 Office · ' + e.distance_m + ' m' : e.location === 'outside' ? '📍 ' + fmtDist(e.distance_m) : e.location === 'not_checked' ? 'from outside' : e.distance_m != null ? '? ' + fmtDist(e.distance_m) + ' (± ' + e.accuracy_m + ' m)' : '? unknown';
-        return '<div><span class="t">' + clock(e.at) + '</span><span style="flex:1;">' + esc(KIND[e.kind] || e.kind) + (e.purpose ? ' · ' + esc(e.purpose) : '') + (e.reason ? ' · “' + esc(e.reason) + '”' : '') + '</span><span class="aa-note">' + esc(where) + (e.status !== 'ok' ? ' · ' + e.status : '') + '</span></div>';
-      }).join('') : '<div class="aa-note">No taps today.</div>') + '</div>' : '';
+      var items = r.evs.map(function (e) {
+        var planned = e.location === 'not_checked' && e.reason === 'As planned';
+        var where = e.location === 'office' ? '📍 Office · ' + e.distance_m + ' m' : e.location === 'outside' ? '📍 ' + fmtDist(e.distance_m) : planned ? '📅 as planned · no location' : e.location === 'not_checked' ? 'from outside' : e.distance_m != null ? '? ' + fmtDist(e.distance_m) + ' (± ' + e.accuracy_m + ' m)' : '? unknown';
+        return { at: new Date(e.at), html: '<div><span class="t">' + clock(e.at) + '</span><span style="flex:1;">' + esc(KIND[e.kind] || e.kind) + (e.purpose ? ' · ' + esc(e.purpose) : '') + (e.reason && !planned ? ' · “' + esc(e.reason) + '”' : '') + '</span><span class="aa-note">' + esc(where) + (e.status !== 'ok' ? ' · ' + e.status : '') + '</span>'
+          + '<button class="aa-del" title="Remove this entry" onclick="event.stopPropagation();attAdminRemove(' + e.id + ')">🗑</button></div>' };
+      }).concat(r.bfs.map(function (b) {
+        return { at: new Date(b.time_out), html: '<div><span class="t">' + clock(b.time_out) + '</span><span style="flex:1;">📝 Logged later · Personal “' + esc(b.reason) + '” until ' + clock(b.time_in) + '</span><span class="aa-note">no location</span><span style="width:26px;"></span></div>' };
+      })).sort(function (x, y) { return x.at - y.at; });
+      var tl = open ? '<div class="aa-tl">' + (items.length ? items.map(function (x) { return x.html; }).join('') : '<div class="aa-note">No taps today.</div>') + '</div>' : '';
       return '<div class="aa-row" onclick="attAdminToggle(\'' + esc(r.email) + '\')"><div class="aa-av">' + esc(ini) + '</div><div class="aa-n"><b>' + esc(r.name) + '</b><span>' + esc(sub) + '</span></div><div class="aa-chips">' + chips + '</div></div>' + tl;
     }).join('') : '<div class="aa-note" style="padding:12px 0;">Nothing in this filter.</div>') + '</div>';
     var monthStart = A.day.slice(0, 8) + '01';
@@ -242,6 +257,18 @@
     return html;
   }
   window.attAdminToggle = function (email) { A.open[email] = !A.open[email]; render(); };
+  // 🗑 Remove one wrong entry (e.g. a tap that shouldn't have been saved).
+  window.attAdminRemove = async function (id) {
+    var e = A.events.find(function (x) { return x.id === id; });
+    if (!e) return;
+    if (!confirm('Remove this entry?\n\n' + nameOf(e.staff_email) + ' · ' + (KIND[e.kind] || e.kind) + ' at ' + clock(e.at) + '\n\nThe day’s flags are worked out again without it. This can’t be undone.')) return;
+    try {
+      await req('DELETE', 'attendance_events?id=eq.' + id);
+      A.events = A.events.filter(function (x) { return x.id !== id; });
+      A.pending = A.pending.filter(function (x) { return x.id !== id; });
+      render();
+    } catch (err) { alert('Could not remove it. Please try again.'); }
+  };
 
   window.attAdminCsv = async function () {
     var f = document.getElementById('aa-csv-from').value, t = document.getElementById('aa-csv-to').value;
