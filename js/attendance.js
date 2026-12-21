@@ -146,6 +146,13 @@
         var pick = full || (am && pm ? am : null) || am || pm || lvs[0];
         var type = full || (am && pm) ? 'FULL' : am ? 'AM' : pm ? 'PM' : 'HOURLY';
         ATT.leave = { type: type, label: leaveName(pick.leave_type), edo: pick.leave_type === 'EVENT_DAY_OFF' };
+        // Event Day Off: show which event it's the reward for.
+        if (ATT.leave.edo) {
+          try {
+            var c = await req('GET', 'event_day_off_credits?staff_email=ilike.' + encodeURIComponent(u.email) + '&redeemed_date=eq.' + today + '&select=reason&limit=1');
+            ATT.leave.event = c && c[0] && c[0].reason || '';
+          } catch (e) { ATT.leave.event = ''; }
+        }
       }
       ATT.leaveDay = today;
     } catch (e) { ATT.leave = null; }
@@ -228,6 +235,7 @@
     + '.att-c-ok{background:#E3F2EC;color:#0F6E5C}.att-c-amb{background:#FFF6E5;color:#854F0B}.att-c-no{background:#FCEBEB;color:#A32D2D}.att-c-grey{background:#EEF2F0;color:#70827D}.att-c-blue{background:#E8F2FC;color:#1F63B0}'
     + '.att-line{display:flex;gap:8px;align-items:center;font-size:11.5px;padding:6px 0;border-top:1px solid #EEF2F0}.att-line:first-of-type{border-top:none}'
     + '.att-line .tt{flex:0 0 62px;font-weight:800;color:#0E3B33}.att-line .ww{flex:1;min-width:0}'
+    + '.att-g-edo{background:linear-gradient(145deg,#F2C14E,#B7791F);box-shadow:0 0 0 6px rgba(242,193,78,.3),0 10px 22px rgba(183,121,31,.4)}'
     + '.att-g-leave{background:linear-gradient(145deg,#9B8CF0,#5B4BC4);box-shadow:0 0 0 6px rgba(155,140,240,.25),0 10px 22px rgba(91,75,196,.35)}'
     // The "my day" strip at the top of Home
     + '#att-home{margin-top:12px}'
@@ -261,6 +269,7 @@
     + '.att-st.over{background:linear-gradient(135deg,#B83227 0%,#E2574C 100%);box-shadow:0 8px 20px rgba(184,50,39,.28)}.att-st.over .att-trk .lu{background:#6E140D}'
     + '.att-st.out{background:linear-gradient(135deg,#1F63B0 0%,#4C9BE8 100%);box-shadow:0 8px 20px rgba(31,99,176,.25)}'
     + '.att-st.done{background:linear-gradient(135deg,#3E5A52 0%,#5C7A70 100%);box-shadow:0 8px 20px rgba(62,90,82,.22)}'
+    + '.att-st.edo{background:linear-gradient(135deg,#B7791F 0%,#E0A73A 100%);box-shadow:0 8px 20px rgba(183,121,31,.3)}'
     + '.att-st.leave{background:linear-gradient(135deg,#4F3FB8 0%,#8676E6 100%);box-shadow:0 8px 20px rgba(79,63,184,.28)}';
   function injectCss() {
     if (document.getElementById('att-css')) return;
@@ -307,7 +316,7 @@
       else if (ATT.state === 'out') { var o = ATT.openWork || ATT.openPersonal; html = soft('att-g-back', '↩', 'I’m Back', 'Out ' + dur((Date.now() - new Date(o.time_out).getTime()) / 60000)); }
       else if (ATT.state === 'lunch') html = lunchRing();
       else if (ATT.state === 'done') { var oe = last(['clock_out']); html = soft('att-g-done', '✓', 'Done', shortClock(inE.at) + ' – ' + shortClock(oe.at)); }
-      else if (ATT.state === 'leave') html = soft('att-g-leave', '🌴', 'On Leave', ATT.leave.label);
+      else if (ATT.state === 'leave') html = ATT.leave.edo ? soft('att-g-edo', '🏆', 'On Leave', 'Event Day Off') : soft('att-g-leave', '🌴', 'On Leave', ATT.leave.label);
       s.innerHTML = html;
     }
     renderHomeCard();
@@ -381,8 +390,9 @@
     var lvChip = lv && lv.type !== 'FULL' ? (lv.type === 'HOURLY' ? '🌴 Hourly leave' : '🌴 ' + lv.type + ': ' + lv.label) : '';
     var cls = '', k = 'MY ATTENDANCE · TODAY' + trial, big, sub, pill, dets = [], pillCls = '', now = true, bigSm = false;
     if (ATT.state === 'leave') {
-      cls = 'leave'; k = 'ON LEAVE TODAY' + trial; big = lv.edo ? 'Event Day Off 🏆' : 'Day off today'; bigSm = true;
-      sub = lv.label + ' · full day'; pill = '🌴 Full day'; dets = ['Nothing to clock today', 'Not marked absent']; now = false;
+      cls = lv.edo ? 'edo' : 'leave'; k = (lv.edo ? 'EVENT DAY OFF' : 'ON LEAVE TODAY') + trial; big = lv.edo ? 'Event Day Off 🏆' : 'Day off today'; bigSm = true;
+      sub = lv.edo ? (lv.event ? lv.event + ' · reward' : 'Your reward day') : lv.label + ' · full day';
+      pill = lv.edo ? '🏆 Full day' : '🌴 Full day'; dets = ['Nothing to clock today', 'Not marked absent']; now = false;
     } else if (ATT.state === 'not_in') {
       cls = 'notin';
       if (lv && lv.type === 'AM') { big = 'Morning leave'; bigSm = true; sub = lv.label + ' · AM half day · come in by 1:30 PM'; pill = '🌴 AM leave'; pillCls = 'lv'; dets = ['Not late until 1:30 PM', 'No lunch break today']; }
@@ -477,8 +487,10 @@
     if (ATT.state === 'out') return whatNowSheet();
     if (ATT.state === 'lunch') return needOffice('lunch_back', 'Back from lunch');
     if (ATT.state === 'done') return sheet('<h4>Done for today</h4><p>Your day is recorded. See the Home card for the details.</p><button class="att-btn" onclick="attClose()">OK</button>');
-    if (ATT.state === 'leave') return sheet('<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day). There’s nothing to clock in.</p>'
-      + '<div class="att-tips"><b>Came in to work after all?</b> You can still clock in. HR will see it next to your leave so the leave can be cancelled or changed in OPISPRO.</div>'
+    if (ATT.state === 'leave') return sheet((ATT.leave.edo
+        ? '<h4>🏆 It’s your Event Day Off</h4><p>' + esc(ATT.leave.event ? ATT.leave.event + ' · reward' : 'Your reward day') + ' (full day). There’s nothing to clock in.</p>'
+        : '<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day). There’s nothing to clock in.</p>')
+      + '<div class="att-tips"><b>Came in to work after all?</b> You can still clock in. ' + (ATT.leave.edo ? 'HR will see it next to your Event Day Off so the day can be moved for you.' : 'HR will see it next to your leave so the leave can be cancelled or changed in OPISPRO.') + '</div>'
       + '<button class="att-btn ghost" style="color:#534AB7;border-color:#C9C2F5;" onclick="attClockInOnLeave()">▶ Clock in anyway</button><button class="att-btn" onclick="attClose()">OK, enjoy my day off</button>');
   };
   window.attClockInOnLeave = function () { needOffice('clock_in', 'Clock In'); };

@@ -159,7 +159,7 @@
     evs = evs.filter(function (e) { return e.status !== 'rejected'; });
     var flags = [], sum = { in: null, out: null, lunch: [] };
     var start = lv && lv.type === 'AM' ? PM_START : START, end = lv && lv.type === 'PM' ? Math.min(AM_END, info.end) : info.end;
-    if (lv) flags.push({ text: '🌴 ' + (lv.type === 'FULL' ? 'On leave' : lv.type === 'HOURLY' ? 'Hourly leave' : lv.type + ' leave') + ' · ' + lv.label, cls: 'aa-blue' });
+    if (lv) flags.push({ text: lv.label === 'Event Day Off' ? '🏆 Event Day Off' : '🌴 ' + (lv.type === 'FULL' ? 'On leave' : lv.type === 'HOURLY' ? 'Hourly leave' : lv.type + ' leave') + ' · ' + lv.label, cls: 'aa-blue' });
     if (lv && lv.type === 'FULL') {
       if (!evs.length) return { flags: flags, sum: sum, onLeave: true };
       flags.push({ text: 'Clocked in on a leave day', cls: 'aa-amb' });
@@ -262,7 +262,7 @@
       Object.keys(staff).sort(function (x, y) { return nameOf(x).localeCompare(nameOf(y)); }).forEach(function (email) {
         var lv = dLv[email], pd = personDay(staff[email], info, d < ymd(), lv), s = pd.sum, l = s.lunch[0];
         lines.push([d, nameOf(email), info.working ? 'Yes' : 'No', lv ? (lv.type === 'FULL' ? 'Full day' : lv.type === 'HOURLY' ? 'Hourly' : lv.type) + ' · ' + lv.label : '', s.in ? clock(s.in.at) : '', s.out ? clock(s.out.at) : '', l ? clock(l.from) : '', l ? clock(l.to) : '', l ? Math.round(l.min) : '',
-          pd.flags.filter(function (x) { return x.text.indexOf('🌴') !== 0; }).map(function (x) { return x.text.replace(/^[^A-Za-z0-9+]+/, ''); }).join('; '), staff[email].some(function (e) { return e.trial; }) ? 'Yes' : 'No'].map(q).join(','));
+          pd.flags.filter(function (x) { return x.text.indexOf('🌴') !== 0 && x.text.indexOf('🏆') !== 0; }).map(function (x) { return x.text.replace(/^[^A-Za-z0-9+]+/, ''); }).join('; '), staff[email].some(function (e) { return e.trial; }) ? 'Yes' : 'No'].map(q).join(','));
       });
     });
     var blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
