@@ -503,8 +503,12 @@
       pill = inE.status === 'pending' ? '⏳ Pending' : '✓ At work';
       if (lvNote) line.push(lvNote);
       line.push(dur(worked) + ' worked');
-      line.push(lv && lv.type === 'PM' ? 'Clock out at 12:00 PM' : 'Clock out from ' + hm(s.end));
-      if (!s.lunch && !s.sat) line.push('no lunch today');
+      // Half days stay on one line: AM leave ends at the usual time (it's on
+      // the bar), so say there's no lunch; PM leave says the early finish
+      // (the afternoon shows as leave on the bar).
+      if (lv && lv.type === 'AM') line.push('no lunch today');
+      else if (lv && lv.type === 'PM') line.push('out at 12:00 PM');
+      else line.push('Clock out from ' + hm(s.end));
       action = planAction;
     }
     var lines = live().map(function (e) {
