@@ -583,14 +583,16 @@
     if (ATT.state === 'out') return whatNowSheet();
     if (ATT.state === 'lunch') return needOffice('lunch_back', 'Back from lunch');
     if (ATT.state === 'done') return sheet('<h4>Done for today</h4><p>Your day is recorded. See the Home card for the details.</p><button class="att-btn" onclick="attClose()">OK</button>');
-    if (ATT.state === 'estate') return sheet('<h4>🚙 You’re on an estate trip today</h4><p>Going to ' + esc(ATT.estate.estate_name || 'the estate') + '. There’s nothing to clock in.</p>'
-      + '<div class="att-tips"><b>Came to the office first?</b> You can still clock in. HR sees the day as an estate trip either way.</div>'
-      + '<button class="att-btn ghost" onclick="attClockInOnLeave()">▶ Clock in anyway</button><button class="att-btn" onclick="attClose()">OK</button>');
+    // Full-day leave, Event Day Off or an estate trip: nothing to clock,
+    // even if they come to the office (the day is covered either way).
+    if (ATT.state === 'estate') return sheet('<h4>🚙 You’re on an estate trip today</h4><p>Going to ' + esc(ATT.estate.estate_name || 'the estate') + '.</p>'
+      + '<div class="att-tips">There’s nothing to clock in or out today, even if you pass by the office.</div>'
+      + '<button class="att-btn" onclick="attClose()">OK</button>');
     if (ATT.state === 'leave') return sheet((ATT.leave.edo
-        ? '<h4>🏆 It’s your Event Day Off</h4><p>' + esc(ATT.leave.event ? ATT.leave.event + ' · reward' : 'Your reward day') + ' (full day). There’s nothing to clock in.</p>'
-        : '<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day). There’s nothing to clock in.</p>')
-      + '<div class="att-tips"><b>Came in to work after all?</b> You can still clock in. ' + (ATT.leave.edo ? 'HR will see it next to your Event Day Off so the day can be moved for you.' : 'HR will see it next to your leave so the leave can be cancelled or changed in OPISPRO.') + '</div>'
-      + '<button class="att-btn ghost" style="color:#534AB7;border-color:#C9C2F5;" onclick="attClockInOnLeave()">▶ Clock in anyway</button><button class="att-btn" onclick="attClose()">OK, enjoy my day off</button>');
+        ? '<h4>🏆 It’s your Event Day Off</h4><p>' + esc(ATT.leave.event ? ATT.leave.event + ' · reward' : 'Your reward day') + ' (full day).</p>'
+        : '<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day).</p>')
+      + '<div class="att-tips">There’s nothing to clock in or out today, even if you come in to work.</div>'
+      + '<button class="att-btn" onclick="attClose()">OK, enjoy my day off</button>');
   };
   window.attClockInOnLeave = function () { needOffice('clock_in', 'Clock In'); };
   // A clock-in on a full-day leave carries a note for HR.
