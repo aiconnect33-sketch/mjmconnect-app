@@ -224,7 +224,7 @@
   function onLunch() { var o = lunchOut(), b = last(['lunch_back']); return o && (!b || new Date(b.at) < new Date(o.at)); }
   function computeState() {
     var inE = last(['clock_in']), outE = last(['clock_out']);
-    if (!inE) ATT.state = ATT.leave && ATT.leave.type === 'FULL' ? 'leave' : ATT.estate ? 'estate' : 'not_in';
+    if (!inE) ATT.state = ATT.leave && ATT.leave.type === 'FULL' ? 'leave' : 'not_in';
     else if (outE && new Date(outE.at) >= new Date(inE.at)) ATT.state = 'done';
     else if (onLunch()) ATT.state = 'lunch';
     else if (ATT.openWork || ATT.openPersonal) ATT.state = 'out';
@@ -381,7 +381,6 @@
       else if (ATT.state === 'out') { var o = ATT.openWork || ATT.openPersonal; html = soft('att-g-back', '↩', 'I’m Back', 'Out ' + dur((Date.now() - new Date(o.time_out).getTime()) / 60000)); }
       else if (ATT.state === 'lunch') html = lunchRing();
       else if (ATT.state === 'done') { var oe = last(['clock_out']); html = soft('att-g-done', '✓', 'Done', shortClock(inE.at) + ' – ' + shortClock(oe.at)); }
-      else if (ATT.state === 'estate') html = soft('att-g-estate', '🚙', 'Estate Trip', ATT.estate.estate_name || 'Today');
       else if (ATT.state === 'leave') html = ATT.leave.edo ? soft('att-g-edo', '🏆', 'On Leave', 'Event Day Off') : soft('att-g-leave', '🌴', 'On Leave', ATT.leave.label);
       s.innerHTML = html;
     }
@@ -472,9 +471,10 @@
       cls = lv.edo ? 'edo' : 'leave'; k = (lv.edo ? 'EVENT DAY OFF' : 'ON LEAVE TODAY') + trial; big = lv.edo ? 'Event Day Off 🏆' : 'Day off today'; bigSm = true;
       sub = lv.edo ? (lv.event ? lv.event + ' · reward' : 'Your reward day') : lv.label + ' · full day';
       pill = lv.edo ? '🏆 Full day' : '🌴 Full day'; line = ['Nothing to clock today', 'not marked absent']; now = false;
-    } else if (ATT.state === 'estate') {
+    } else if (ATT.state === 'not_in' && ATT.estate) {
       cls = 'estate'; k = 'ESTATE TRIP TODAY' + trial; big = 'Estate trip'; bigSm = true;
-      sub = '🚙 ' + (ATT.estate.estate_name || 'Estate'); pill = '🚙 Full day'; line = ['Nothing to clock today', 'not marked absent']; now = false;
+      sub = '🚙 ' + (ATT.estate.estate_name || 'Estate'); pill = clock(new Date());
+      line = ['Clock In works from the estate, no office check'];
     } else if (ATT.state === 'not_in') {
       cls = 'notin';
       if (lv && lv.type === 'AM') { big = 'Morning leave'; bigSm = true; sub = lv.label + ' · AM half day · come in by 1:30 PM'; pill = '🌴 AM leave'; pillCls = 'lv'; line = ['Not late until 1:30 PM', 'no lunch break today']; }
@@ -513,6 +513,7 @@
       big = clock(inE.at) + '<small>clocked in</small>'; sub = whereText(inE);
       pill = inE.status === 'pending' ? '⏳ Pending' : '✓ At work';
       if (lvNote) line.push(lvNote);
+      if (ATT.estate) line.push('🚙 ' + (ATT.estate.estate_name || 'Estate trip'));
       line.push(dur(worked) + ' worked');
       // Half days stay on one line: AM leave ends at the usual time (it's on
       // the bar), so say there's no lunch; PM leave says the early finish
@@ -583,11 +584,8 @@
     if (ATT.state === 'out') return whatNowSheet();
     if (ATT.state === 'lunch') return needOffice('lunch_back', 'Back from lunch');
     if (ATT.state === 'done') return sheet('<h4>Done for today</h4><p>Your day is recorded. See the Home card for the details.</p><button class="att-btn" onclick="attClose()">OK</button>');
-    // Full-day leave, Event Day Off or an estate trip: nothing to clock,
-    // even if they come to the office (the day is covered either way).
-    if (ATT.state === 'estate') return sheet('<h4>🚙 You’re on an estate trip today</h4><p>Going to ' + esc(ATT.estate.estate_name || 'the estate') + '.</p>'
-      + '<div class="att-tips">There’s nothing to clock in or out today, even if you pass by the office.</div>'
-      + '<button class="att-btn" onclick="attClose()">OK</button>');
+    // Full-day leave or Event Day Off: nothing to clock, even if they come
+    // in to work (the day is covered by the leave).
     if (ATT.state === 'leave') return sheet((ATT.leave.edo
         ? '<h4>🏆 It’s your Event Day Off</h4><p>' + esc(ATT.leave.event ? ATT.leave.event + ' · reward' : 'Your reward day') + ' (full day).</p>'
         : '<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day).</p>')
@@ -604,6 +602,15 @@
     checking(title);
     var r = await checkLocation();
     ATT.busy = false;
+    // Estate trip day: tapping is optional and works from wherever they are
+    // (the location is still recorded, marked "Estate trip").
+    if (ATT.estate && r.location !== 'office') {
+      try {
+        await finishOffice(kind, r, { status: 'ok', reason: 'Estate trip' });
+        done(title + ' · ' + clock(new Date()), '🚙 Estate trip · ' + (ATT.estate.estate_name || '') + (r.distance_m != null ? ' · ' + fmtDist(r.distance_m) + ' from the office' : ''));
+      } catch (e) { sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
+      return;
+    }
     if (r.location === 'office') {
       try {
         await finishOffice(kind, r, Object.assign({ status: 'ok' }, leaveNote(kind)));
@@ -772,6 +779,7 @@
     var r = await checkLocation();
     ATT.busy = false;
     if (r.location === 'office') return saveClockOut(r, {});
+    if (ATT.estate) return saveClockOut(r, { reason: 'Estate trip' });
     sheet('<h4>' + (r.location === 'outside' ? '📍 You’re about ' + esc(fmtDist(r.distance_m)) + ' from the office' : 'Location not confirmed') + '</h4>'
       + '<p>You can still clock out. Say why, and HR will see it marked.</p>'
       + '<select class="att-in" id="att-out-reason"><option>Estate trip</option><option>Work visit / client</option><option value="other">Other…</option></select>'
