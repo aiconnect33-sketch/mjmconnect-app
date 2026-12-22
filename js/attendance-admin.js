@@ -15,7 +15,7 @@
 // Data: attendance_settings / attendance_events / attendance_special_days
 // (docs/attendance-schema.sql). Staff side: js/attendance.js.
 (function () {
-  var A = { tab: 'day', view: 'list', to: '', tctx: null, day: '', filter: 'all', settings: null, profiles: [], events: [], specials: {}, pending: [], open: {}, ctx: { events: [], leaves: {}, estate: {}, personal: {}, work: {} } };
+  var A = { tab: 'day', view: 'list', to: '', tctx: null, staff: '', day: '', filter: 'all', settings: null, profiles: [], events: [], specials: {}, pending: [], open: {}, ctx: { events: [], leaves: {}, estate: {}, personal: {}, work: {} } };
   var START = 8 * 60, END = 16 * 60 + 30, SAT_END = 12 * 60, LUNCH_MIN = 90, LUNCH_FROM = 11 * 60, LUNCH_TO = 14 * 60;
   // Half days: AM leave = afternoon 1:30–4:30 PM, PM leave = morning 8:00 AM–12:00 PM, no lunch break.
   var PM_START = 13 * 60 + 30, AM_END = 12 * 60;
@@ -178,6 +178,15 @@
     else A.to = v;
     await loadTable(); render();
   };
+  // This month / Last month shortcut, and the Staff filter.
+  window.attAdminMonth = async function (which) {
+    if (!which) return;
+    var n = new Date(), first = new Date(n.getFullYear(), n.getMonth() - (which === 'last' ? 1 : 0), 1);
+    var last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+    A.day = ymd(first); A.to = ymd(last);
+    await loadDay(); await loadTable(); render();
+  };
+  window.attAdminStaff = function (email) { A.staff = email; render(); };
   // A row in the table → that person's day in the list, with the timeline open.
   window.attAdminOpenDay = async function (day, email) {
     A.view = 'list'; A.day = day; A.open[email] = true; await loadDay(); render();
@@ -393,28 +402,72 @@
   function tableHtml() {
     var rows = [];
     daysIn(A.tfrom, A.tto).forEach(function (d) { rows = rows.concat(rowsFor(d, A.tctx)); });
+    // Staff dropdown: everyone who appears in these dates.
+    var people = {}; rows.forEach(function (r) { people[r.email] = r.name; });
+    var opts = Object.keys(people).sort(function (a, b) { return people[a].localeCompare(people[b]); });
+    if (A.staff && !people[A.staff]) A.staff = '';
+    if (A.staff) rows = rows.filter(function (r) { return r.email === A.staff; });
     var counts = countsOf(rows), shown = rows.filter(inFilter);
+    var n = new Date(), thisM = ymd(new Date(n.getFullYear(), n.getMonth(), 1)), lastM = ymd(new Date(n.getFullYear(), n.getMonth() - 1, 1));
+    var monthSel = A.tfrom === thisM ? 'this' : A.tfrom === lastM && A.tto === ymd(new Date(n.getFullYear(), n.getMonth(), 0)) ? 'last' : '';
     var html = '<div class="aa-bar">' + viewSwitch()
+      + '<select class="aa-in" onchange="attAdminStaff(this.value)"><option value="">All staff</option>' + opts.map(function (e) { return '<option value="' + esc(e) + '"' + (A.staff === e ? ' selected' : '') + '>' + esc(people[e]) + '</option>'; }).join('') + '</select>'
+      + '<select class="aa-in" onchange="attAdminMonth(this.value)"><option value=""' + (monthSel ? '' : ' selected') + '>Dates…</option><option value="this"' + (monthSel === 'this' ? ' selected' : '') + '>This month</option><option value="last"' + (monthSel === 'last' ? ' selected' : '') + '>Last month</option></select>'
       + 'From <input type="date" class="aa-in" value="' + A.tfrom + '" max="' + ymd() + '" onchange="attAdminRange(\'from\', this.value)">'
       + ' to <input type="date" class="aa-in" value="' + A.tto + '" max="' + ymd() + '" onchange="attAdminRange(\'to\', this.value)">'
       + '<button class="aa-btn ghost" style="padding:7px 12px;" onclick="attAdminCsvRange()">⬇ Download</button></div>'
+      + (A.staff ? totalsHtml(rows) : '')
       + pillsHtml(counts);
     if (!shown.length) return html + '<div class="aa-card aa-note">Nothing to show for these dates' + (A.filter !== 'all' ? ' in this filter' : '') + '.</div>';
-    var cols = COLS;
-    html += '<div class="aa-tbl-wrap"><table class="aa-tbl"><thead><tr>' + cols.map(function (c) { return '<th>' + esc(c.h) + '</th>'; }).join('') + '</tr></thead><tbody>'
+    var cols = COLS, skip = A.staff ? 1 : -1; // one person chosen: no Staff Name column
+    html += '<div class="aa-tbl-wrap"><table class="aa-tbl"><thead><tr>' + cols.map(function (c, j) { return j === skip ? '' : '<th>' + esc(c.h) + '</th>'; }).join('') + '</tr></thead><tbody>'
       + shown.map(function (r) {
         var v = reportRows(r);
         var dd = new Date(r.day + 'T00:00:00'); v[0] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dd.getDay()] + ' ' + dd.getDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][dd.getMonth()];
         return '<tr onclick="attAdminOpenDay(\'' + r.day + '\',\'' + esc(r.email) + '\')">' + cols.map(function (c, j) {
+          if (j === skip) return '';
           var cls = [];
           if (c.cell && hl(r, c.cell)) cls.push('hl');
           if (j === 2) cls.push('st aa-st-' + String(v[j]).replace(/ /g, '-'));
-          if (j === 0 || j === 1 || j === 4 || j === 5 || j === 9) cls.push('nw');
+          if (j === 0 || j === 1 || j === 4 || j === 5 || j === 6 || j === 9) cls.push('nw');
           return '<td class="' + cls.join(' ') + '">' + esc(v[j]).replace(/\n/g, '<br>') + '</td>';
         }).join('') + '</tr>';
       }).join('') + '</tbody></table></div>'
       + '<div class="aa-note">' + shown.length + ' row' + (shown.length === 1 ? '' : 's') + ' · the time behind each flag is in red · tap a row to see that person’s taps.</div>';
     return html;
+  }
+  // One line of totals for the chosen person and dates; problems in red.
+  function totalsHtml(rows) {
+    var t = { worked: 0, late: 0, lateMin: 0, early: 0, lunch: 0, notin: 0, leave: 0, half: 0, estate: 0, personal: 0, mins: 0 };
+    rows.forEach(function (r) {
+      if (r.inE) t.worked++;
+      if (r.status === 'On leave') t.leave++;
+      if (r.status === 'Half day') t.half++;
+      if (r.status === 'Estate trip') t.estate++;
+      if (r.worked != null) t.mins += r.worked;
+      r.flags.forEach(function (f) {
+        if (/^Late /.test(f.text)) { t.late++; var mm = /(\d+)h (\d+)m/.exec(f.text); t.lateMin += mm ? +mm[1] * 60 + +mm[2] : parseInt(f.text.replace(/\D+/g, ''), 10) || 0; }
+        if (/^Left early/.test(f.text)) t.early++;
+        if (/^Long lunch|^Lunch outside|^Back from lunch|^No back from lunch/.test(f.text)) t.lunch++;
+        if (f.text === 'Not in') t.notin++;
+      });
+      (((A.tctx.personal[r.day] || {})[r.email]) || []).forEach(function (p) {
+        if (p.time_in) t.personal += typeof timeOffChargedMinutes === 'function' ? timeOffChargedMinutes(p.duration_minutes != null ? p.duration_minutes : (new Date(p.time_in) - new Date(p.time_out)) / 60000) : 0;
+      });
+    });
+    function item(label, val, bad) { return '<span style="white-space:nowrap;' + (bad ? 'background:#F8D7D7;color:#8A1C1C;font-weight:700;border-radius:6px;padding:2px 7px;' : '') + '">' + label + ' <b>' + val + '</b></span>'; }
+    var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var fa = new Date(A.tfrom + 'T00:00:00'), ta = new Date(A.tto + 'T00:00:00');
+    var when = A.tfrom === A.tto ? fa.getDate() + ' ' + MON[fa.getMonth()] + ' ' + fa.getFullYear()
+      : fa.getMonth() === ta.getMonth() && fa.getFullYear() === ta.getFullYear() ? fa.getDate() + '–' + ta.getDate() + ' ' + MON[ta.getMonth()] + ' ' + ta.getFullYear()
+      : fa.getDate() + ' ' + MON[fa.getMonth()] + ' – ' + ta.getDate() + ' ' + MON[ta.getMonth()] + ' ' + ta.getFullYear();
+    var who = nameOf(A.staff);
+    return '<div class="aa-card" style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:12.5px;">'
+      + '<b style="font-size:13.5px;">' + esc(who) + '</b><span class="aa-note">' + esc(when) + '</span>'
+      + item('Days worked', t.worked) + item('Late', t.late ? t.late + '× · ' + t.lateMin + ' min' : '0', t.late)
+      + item('Left early', t.early, t.early) + item('Lunch issues', t.lunch, t.lunch) + item('Not in', t.notin, t.notin)
+      + item('Leave', t.leave) + item('Half days', t.half) + item('Estate trips', t.estate)
+      + item('Personal Time Off', Math.round(t.personal / 60) + 'h') + item('Hours worked', dur(t.mins)) + '</div>';
   }
   window.attAdminCsvRange = function () {
     var f = document.createElement('input'), t = document.createElement('input');
@@ -470,10 +523,11 @@
     if (t > ymd()) t = ymd();
     var ctx = await loadRange(f, t), rows = [];
     daysIn(f, t).forEach(function (d) { rows = rows.concat(rowsFor(d, ctx)); });
+    if (A.view === 'table' && A.staff) rows = rows.filter(function (r) { return r.email === A.staff; });
     var trialCol = A.settings.status !== 'everyone';
     var cols = COLS.concat(trialCol ? [{ h: 'Trial', w: 7 }] : []);
     var data = rows.map(function (r) { var v = reportRows(r); if (trialCol) v.push(r.trial ? 'Yes' : ''); return v; });
-    var name = 'attendance-' + f + (t !== f ? '-to-' + t : '');
+    var name = 'attendance-' + (A.view === 'table' && A.staff ? nameOf(A.staff).replace(/[^A-Za-z0-9]+/g, '-') + '-' : '') + f + (t !== f ? '-to-' + t : '');
     try {
       await loadExcel();
       var wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Attendance', { views: [{ state: 'frozen', ySplit: 1 }] });
