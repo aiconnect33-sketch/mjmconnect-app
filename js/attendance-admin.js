@@ -15,7 +15,7 @@
 // Data: attendance_settings / attendance_events / attendance_special_days
 // (docs/attendance-schema.sql). Staff side: js/attendance.js.
 (function () {
-  var A = { tab: 'day', day: '', filter: 'all', settings: null, profiles: [], events: [], specials: {}, pending: [], open: {}, ctx: { events: [], leaves: {}, estate: {}, personal: {}, work: {} } };
+  var A = { tab: 'day', view: 'list', to: '', tctx: null, day: '', filter: 'all', settings: null, profiles: [], events: [], specials: {}, pending: [], open: {}, ctx: { events: [], leaves: {}, estate: {}, personal: {}, work: {} } };
   var START = 8 * 60, END = 16 * 60 + 30, SAT_END = 12 * 60, LUNCH_MIN = 90, LUNCH_FROM = 11 * 60, LUNCH_TO = 14 * 60;
   // Half days: AM leave = afternoon 1:30–4:30 PM, PM leave = morning 8:00 AM–12:00 PM, no lunch break.
   var PM_START = 13 * 60 + 30, AM_END = 12 * 60;
@@ -55,6 +55,15 @@
     + '.aa-ok{background:#E3F2EC;color:#0F6E5C}.aa-amb{background:#FFF6E5;color:#854F0B}.aa-no{background:#FCEBEB;color:#A32D2D}.aa-grey{background:#EEF2F0;color:#70827D}.aa-blue{background:#E8F2FC;color:#1F63B0}'
     + '.aa-tl{padding:4px 0 8px 40px;font-size:11.5px}.aa-tl div{display:flex;gap:8px;padding:3px 0;align-items:center}.aa-tl .t{flex:0 0 66px;font-weight:700}'
     + '.aa-n span.aa-hl,.aa-hl{display:inline;font-size:inherit;background:#F8D7D7;color:#8A1C1C;border-radius:4px;padding:0 4px;font-weight:700}'
+    + '.aa-seg{display:inline-flex;border:1px solid #C3D2CB;border-radius:10px;overflow:hidden}.aa-seg button{border:none;background:#fff;font:inherit;font-size:12px;font-weight:700;padding:7px 12px;cursor:pointer;color:var(--text2,#5F6F69)}.aa-seg button.on{background:var(--green,#0F6E5C);color:#fff}'
+    + '.aa-tbl-wrap{overflow:auto;max-height:70vh;border:1px solid #DCE6E0;border-radius:12px;background:#fff;margin-bottom:10px}'
+    + '.aa-tbl{border-collapse:collapse;font-size:12px;min-width:1150px;width:100%}'
+    + '.aa-tbl th{position:sticky;top:0;z-index:1;background:#E3F2EC;text-align:left;padding:8px;white-space:nowrap;border-bottom:1px solid #DCE6E0;font-weight:700}'
+    + '.aa-tbl td{padding:7px 8px;border-top:1px solid #EEF2F0;vertical-align:top;line-height:1.4}'
+    + '.aa-tbl tr{cursor:pointer}.aa-tbl tbody tr:hover td{background:#F7FAF9}'
+    + '.aa-tbl td.hl,.aa-tbl tbody tr:hover td.hl{background:#F8D7D7;color:#8A1C1C;font-weight:700}'
+    + '.aa-tbl .nw{white-space:nowrap}.aa-tbl .st{font-weight:700;white-space:nowrap}'
+    + '.aa-st-Worked{color:#0F6E5C}.aa-st-On-leave,.aa-st-Half-day,.aa-st-Estate-trip{color:#1F63B0}.aa-st-Worked-on-leave-day{color:#854F0B}.aa-st-Not-in{color:#A32D2D}.aa-st-Not-in-yet,.aa-st-Day-off{color:#70827D}'
     + '.aa-del{border:1px solid #E7B4B4;background:#fff;color:#A32D2D;border-radius:8px;width:26px;height:24px;font-size:12px;cursor:pointer;flex-shrink:0;padding:0}'
     + '.aa-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}'
     + '.aa-in{border:1px solid #C3D2CB;border-radius:9px;padding:7px 10px;font-size:12.5px;font-family:inherit;background:#fff;color:inherit}'
@@ -151,15 +160,44 @@
   window.attAdminTab = function (t) { A.tab = t; render(); };
   window.attAdminDay = async function (d) { A.day = d || ymd(); await loadDay(); render(); };
   window.attAdminFilter = function (f) { A.filter = f; render(); };
+  // ☰ List / ▦ Table (the download's columns, on screen, for a date range)
+  async function loadTable() {
+    var f = A.day, t = A.to && A.to >= A.day ? A.to : A.day;
+    if (t > ymd()) t = ymd();
+    if (f > t) f = t;
+    A.tctx = await loadRange(f, t); A.tfrom = f; A.tto = t;
+  }
+  window.attAdminView = async function (v) {
+    A.view = v;
+    if (v === 'table') { var b = box(); if (b && !A.tctx) document.getElementById('aa-body').innerHTML = '<div class="aa-note" style="padding:14px;">Loading…</div>'; await loadTable(); }
+    render();
+  };
+  window.attAdminRange = async function (which, v) {
+    if (!v) return;
+    if (which === 'from') { A.day = v; if (A.to && A.to < v) A.to = v; await loadDay(); }
+    else A.to = v;
+    await loadTable(); render();
+  };
+  // A row in the table → that person's day in the list, with the timeline open.
+  window.attAdminOpenDay = async function (day, email) {
+    A.view = 'list'; A.day = day; A.open[email] = true; await loadDay(); render();
+  };
 
+  // The 📋 Day report (list, table, download) is for the laptop only; on a
+  // phone the screen has ⏳ To confirm and ⚙ Settings.
+  var LAPTOP = window.matchMedia ? window.matchMedia('(min-width: 960px)') : { matches: true };
+  function isLaptop() { return LAPTOP.matches; }
+  if (LAPTOP.addEventListener) LAPTOP.addEventListener('change', function () { if (A.settings && box()) render(); });
   function render() {
     var b = box(); if (!b) return;
     var s = A.settings;
+    if (!isLaptop() && A.tab === 'day') A.tab = A.pending.length ? 'confirm' : 'settings';
     var statusChip = s.status === 'everyone' ? '<span class="aa-chip aa-ok">Live for everyone</span>' : s.status === 'testers' ? '<span class="aa-chip aa-amb">Trial · ' + (s.testers || []).length + ' tester' + ((s.testers || []).length === 1 ? '' : 's') + '</span>' : '<span class="aa-chip aa-grey">Off</span>';
     b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;"><div><div style="font-size:12px;font-weight:700;color:var(--text2);letter-spacing:.06em;text-transform:uppercase;">Attendance</div><div class="aa-note">Clock In / Out by phone location</div></div>' + statusChip + '</div>'
-      + '<div class="aa-tabs"><button class="' + (A.tab === 'day' ? 'on' : '') + '" onclick="attAdminTab(\'day\')">📋 Day</button>'
+      + '<div class="aa-tabs">' + (isLaptop() ? '<button class="' + (A.tab === 'day' ? 'on' : '') + '" onclick="attAdminTab(\'day\')">📋 Day</button>' : '')
       + '<button class="' + (A.tab === 'confirm' ? 'on' : '') + '" onclick="attAdminTab(\'confirm\')">⏳ To confirm' + (A.pending.length ? ' (' + A.pending.length + ')' : '') + '</button>'
       + '<button class="' + (A.tab === 'settings' ? 'on' : '') + '" onclick="attAdminTab(\'settings\')">⚙ Settings</button></div>'
+      + (isLaptop() ? '' : '<div class="aa-note" style="margin:-4px 0 10px;">📋 The attendance report is on the laptop (admin page on a computer).</div>')
       + '<div id="aa-body"></div>';
     var body = document.getElementById('aa-body');
     if (A.tab === 'day') body.innerHTML = dayHtml();
@@ -289,29 +327,14 @@
 
   // ── 📋 Day ──
   function dayHtml() {
+    if (A.view === 'table' && A.tctx) return tableHtml();
     var info = dayInfo(A.day), rows = rowsFor(A.day, A.ctx);
-    var isLeave = function (r) { return r.status === 'On leave' || r.status === 'Half day' || r.status === 'Estate trip'; };
-    var isOutside = function (r) { return r.evs.some(function (e) { return e.location === 'outside' || e.location === 'unknown' || e.location === 'unclear'; }); };
-    var counts = { all: rows.length, flagged: 0, notin: 0, leave: 0, outside: 0 };
-    rows.forEach(function (r) {
-      if (r.flags.length) counts.flagged++;
-      if (r.status === 'Not in') counts.notin++;
-      if (isLeave(r)) counts.leave++;
-      if (isOutside(r)) counts.outside++;
-    });
-    var shown = rows.filter(function (r) {
-      if (A.filter === 'flagged') return r.flags.length;
-      if (A.filter === 'notin') return r.status === 'Not in';
-      if (A.filter === 'leave') return isLeave(r);
-      if (A.filter === 'outside') return isOutside(r);
-      return true;
-    });
+    var counts = countsOf(rows);
+    var shown = rows.filter(inFilter);
     function red(on, t) { return on ? '<span class="aa-hl">' + esc(t) + '</span>' : esc(t); }
-    var html = '<div class="aa-bar"><input type="date" class="aa-in" value="' + A.day + '" onchange="attAdminDay(this.value)">'
+    var html = '<div class="aa-bar">' + viewSwitch() + '<input type="date" class="aa-in" value="' + A.day + '" onchange="attAdminDay(this.value)">'
       + (info.note ? '<span class="aa-chip aa-grey">' + esc(info.note) + '</span>' : '') + '</div>'
-      + '<div class="aa-bar">' + [['all', 'All'], ['flagged', 'Flagged'], ['notin', 'Not in'], ['leave', '🌴 On leave / trip'], ['outside', '📍 Outside / unknown']].map(function (p) {
-        return '<button class="aa-pill' + (A.filter === p[0] ? ' on' : '') + '" onclick="attAdminFilter(\'' + p[0] + '\')">' + p[1] + ' ' + counts[p[0]] + '</button>';
-      }).join('') + '</div>';
+      + pillsHtml(counts);
     if (!rows.length) html += '<div class="aa-card aa-note">No one to show yet. Add testers in ⚙ Settings, or switch attendance to Everyone.</div>';
     else html += '<div class="aa-card" style="padding:4px 14px;">' + (shown.length ? shown.map(function (r) {
       var ini = r.name.split(' ').filter(Boolean).slice(0, 2).map(function (x) { return x[0].toUpperCase(); }).join('');
@@ -344,6 +367,62 @@
     html += '<div class="aa-card"><div class="aa-lbl" style="margin-top:0;">Download (Excel)</div><div class="aa-bar" style="margin:0;">From <input type="date" class="aa-in" id="aa-csv-from" value="' + monthStart + '"> to <input type="date" class="aa-in" id="aa-csv-to" value="' + A.day + '"><button class="aa-btn" onclick="attAdminCsv()">⬇ Download</button></div><div class="aa-note" style="margin-top:6px;">One row per person per day. The time behind each flag is highlighted in red.</div></div>';
     return html;
   }
+  function isLeave(r) { return r.status === 'On leave' || r.status === 'Half day' || r.status === 'Estate trip'; }
+  function isOutside(r) { return r.evs.some(function (e) { return e.location === 'outside' || e.location === 'unknown' || e.location === 'unclear'; }); }
+  function inFilter(r) {
+    if (A.filter === 'flagged') return r.flags.length;
+    if (A.filter === 'notin') return r.status === 'Not in';
+    if (A.filter === 'leave') return isLeave(r);
+    if (A.filter === 'outside') return isOutside(r);
+    return true;
+  }
+  function countsOf(rows) {
+    var c = { all: rows.length, flagged: 0, notin: 0, leave: 0, outside: 0 };
+    rows.forEach(function (r) { if (r.flags.length) c.flagged++; if (r.status === 'Not in') c.notin++; if (isLeave(r)) c.leave++; if (isOutside(r)) c.outside++; });
+    return c;
+  }
+  function pillsHtml(counts) {
+    return '<div class="aa-bar">' + [['all', 'All'], ['flagged', 'Flagged'], ['notin', 'Not in'], ['leave', '🌴 On leave / trip'], ['outside', '📍 Outside / unknown']].map(function (p) {
+      return '<button class="aa-pill' + (A.filter === p[0] ? ' on' : '') + '" onclick="attAdminFilter(\'' + p[0] + '\')">' + p[1] + ' ' + counts[p[0]] + '</button>';
+    }).join('') + '</div>';
+  }
+  function viewSwitch() {
+    return '<span class="aa-seg"><button class="' + (A.view !== 'table' ? 'on' : '') + '" onclick="attAdminView(\'list\')">☰ List</button><button class="' + (A.view === 'table' ? 'on' : '') + '" onclick="attAdminView(\'table\')">▦ Table</button></span>';
+  }
+  // ▦ Table: the same columns as the download, flagged cells in red.
+  function tableHtml() {
+    var rows = [];
+    daysIn(A.tfrom, A.tto).forEach(function (d) { rows = rows.concat(rowsFor(d, A.tctx)); });
+    var counts = countsOf(rows), shown = rows.filter(inFilter);
+    var html = '<div class="aa-bar">' + viewSwitch()
+      + 'From <input type="date" class="aa-in" value="' + A.tfrom + '" max="' + ymd() + '" onchange="attAdminRange(\'from\', this.value)">'
+      + ' to <input type="date" class="aa-in" value="' + A.tto + '" max="' + ymd() + '" onchange="attAdminRange(\'to\', this.value)">'
+      + '<button class="aa-btn ghost" style="padding:7px 12px;" onclick="attAdminCsvRange()">⬇ Download</button></div>'
+      + pillsHtml(counts);
+    if (!shown.length) return html + '<div class="aa-card aa-note">Nothing to show for these dates' + (A.filter !== 'all' ? ' in this filter' : '') + '.</div>';
+    var cols = COLS;
+    html += '<div class="aa-tbl-wrap"><table class="aa-tbl"><thead><tr>' + cols.map(function (c) { return '<th>' + esc(c.h) + '</th>'; }).join('') + '</tr></thead><tbody>'
+      + shown.map(function (r) {
+        var v = reportRows(r);
+        var dd = new Date(r.day + 'T00:00:00'); v[0] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dd.getDay()] + ' ' + dd.getDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][dd.getMonth()];
+        return '<tr onclick="attAdminOpenDay(\'' + r.day + '\',\'' + esc(r.email) + '\')">' + cols.map(function (c, j) {
+          var cls = [];
+          if (c.cell && hl(r, c.cell)) cls.push('hl');
+          if (j === 2) cls.push('st aa-st-' + String(v[j]).replace(/ /g, '-'));
+          if (j === 0 || j === 1 || j === 4 || j === 5 || j === 9) cls.push('nw');
+          return '<td class="' + cls.join(' ') + '">' + esc(v[j]).replace(/\n/g, '<br>') + '</td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>'
+      + '<div class="aa-note">' + shown.length + ' row' + (shown.length === 1 ? '' : 's') + ' · the time behind each flag is in red · tap a row to see that person’s taps.</div>';
+    return html;
+  }
+  window.attAdminCsvRange = function () {
+    var f = document.createElement('input'), t = document.createElement('input');
+    f.id = 'aa-csv-from'; t.id = 'aa-csv-to'; f.value = A.tfrom; t.value = A.tto; f.type = t.type = 'hidden';
+    document.body.appendChild(f); document.body.appendChild(t);
+    var go = attAdminCsv(); go.finally(function () { f.remove(); t.remove(); });
+    return go;
+  };
   window.attAdminToggle = function (email) { A.open[email] = !A.open[email]; render(); };
   // 🗑 Remove one wrong entry (e.g. a tap that shouldn't have been saved).
   window.attAdminRemove = async function (id) {
