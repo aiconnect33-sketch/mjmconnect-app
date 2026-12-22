@@ -183,14 +183,21 @@
     A.view = 'list'; A.day = day; A.open[email] = true; await loadDay(); render();
   };
 
+  // The 📋 Day report (list, table, download) is for the laptop only; on a
+  // phone the screen has ⏳ To confirm and ⚙ Settings.
+  var LAPTOP = window.matchMedia ? window.matchMedia('(min-width: 960px)') : { matches: true };
+  function isLaptop() { return LAPTOP.matches; }
+  if (LAPTOP.addEventListener) LAPTOP.addEventListener('change', function () { if (A.settings && box()) render(); });
   function render() {
     var b = box(); if (!b) return;
     var s = A.settings;
+    if (!isLaptop() && A.tab === 'day') A.tab = A.pending.length ? 'confirm' : 'settings';
     var statusChip = s.status === 'everyone' ? '<span class="aa-chip aa-ok">Live for everyone</span>' : s.status === 'testers' ? '<span class="aa-chip aa-amb">Trial · ' + (s.testers || []).length + ' tester' + ((s.testers || []).length === 1 ? '' : 's') + '</span>' : '<span class="aa-chip aa-grey">Off</span>';
     b.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;"><div><div style="font-size:12px;font-weight:700;color:var(--text2);letter-spacing:.06em;text-transform:uppercase;">Attendance</div><div class="aa-note">Clock In / Out by phone location</div></div>' + statusChip + '</div>'
-      + '<div class="aa-tabs"><button class="' + (A.tab === 'day' ? 'on' : '') + '" onclick="attAdminTab(\'day\')">📋 Day</button>'
+      + '<div class="aa-tabs">' + (isLaptop() ? '<button class="' + (A.tab === 'day' ? 'on' : '') + '" onclick="attAdminTab(\'day\')">📋 Day</button>' : '')
       + '<button class="' + (A.tab === 'confirm' ? 'on' : '') + '" onclick="attAdminTab(\'confirm\')">⏳ To confirm' + (A.pending.length ? ' (' + A.pending.length + ')' : '') + '</button>'
       + '<button class="' + (A.tab === 'settings' ? 'on' : '') + '" onclick="attAdminTab(\'settings\')">⚙ Settings</button></div>'
+      + (isLaptop() ? '' : '<div class="aa-note" style="margin:-4px 0 10px;">📋 The attendance report is on the laptop (admin page on a computer).</div>')
       + '<div id="aa-body"></div>';
     var body = document.getElementById('aa-body');
     if (A.tab === 'day') body.innerHTML = dayHtml();
