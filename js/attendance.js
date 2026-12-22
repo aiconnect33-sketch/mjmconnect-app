@@ -142,6 +142,11 @@
       ATT.backfilled = (await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&entry_type=eq.backfilled&time_out=gte.' + encodeURIComponent(r[0]) + '&time_out=lt.' + encodeURIComponent(r[1]) + '&order=time_out.asc')) || [];
     } catch (e) { ATT.backfilled = []; }
     await loadMyLeave(u);
+    // Estate trip today (Estate Trip tab): a day out at the estate, nothing to clock.
+    try {
+      var et = await req('GET', 'estate_trips?trip_date=eq.' + ymdLocal() + '&staff_email=ilike.' + encodeURIComponent(u.email) + '&limit=1');
+      ATT.estate = et && et[0] || null;
+    } catch (e) { ATT.estate = null; }
     await reconcileLeave();
     computeState();
     render();
@@ -291,6 +296,7 @@
     + '.att-line{display:flex;gap:8px;align-items:center;font-size:11.5px;padding:6px 0;border-top:1px solid #EEF2F0}.att-line:first-of-type{border-top:none}'
     + '.att-line .tt{flex:0 0 62px;font-weight:800;color:#0E3B33}.att-line .ww{flex:1;min-width:0}'
     + '.att-g-edo{background:linear-gradient(145deg,#F2C14E,#B7791F);box-shadow:0 0 0 6px rgba(242,193,78,.3),0 10px 22px rgba(183,121,31,.4)}'
+    + '.att-g-estate{background:linear-gradient(145deg,#3FB6C4,#1B7F8C);box-shadow:0 0 0 6px rgba(63,182,196,.25),0 10px 22px rgba(27,127,140,.35)}'
     + '.att-g-leave{background:linear-gradient(145deg,#9B8CF0,#5B4BC4);box-shadow:0 0 0 6px rgba(155,140,240,.25),0 10px 22px rgba(91,75,196,.35)}'
     // The "my day" strip at the top of Home
     + '#att-home{margin-top:12px}'
@@ -328,6 +334,7 @@
     + '.att-st.out{background:linear-gradient(135deg,#1F63B0 0%,#4C9BE8 100%);box-shadow:0 8px 20px rgba(31,99,176,.25)}'
     + '.att-st.done{background:linear-gradient(135deg,#3E5A52 0%,#5C7A70 100%);box-shadow:0 8px 20px rgba(62,90,82,.22)}'
     + '.att-st.edo{background:linear-gradient(135deg,#B7791F 0%,#E0A73A 100%);box-shadow:0 8px 20px rgba(183,121,31,.3)}'
+    + '.att-st.estate{background:linear-gradient(135deg,#1B7F8C 0%,#38A9B6 100%);box-shadow:0 8px 20px rgba(27,127,140,.28)}'
     + '.att-st.leave{background:linear-gradient(135deg,#4F3FB8 0%,#8676E6 100%);box-shadow:0 8px 20px rgba(79,63,184,.28)}';
   function injectCss() {
     if (document.getElementById('att-css')) return;
@@ -464,6 +471,10 @@
       cls = lv.edo ? 'edo' : 'leave'; k = (lv.edo ? 'EVENT DAY OFF' : 'ON LEAVE TODAY') + trial; big = lv.edo ? 'Event Day Off 🏆' : 'Day off today'; bigSm = true;
       sub = lv.edo ? (lv.event ? lv.event + ' · reward' : 'Your reward day') : lv.label + ' · full day';
       pill = lv.edo ? '🏆 Full day' : '🌴 Full day'; line = ['Nothing to clock today', 'not marked absent']; now = false;
+    } else if (ATT.state === 'not_in' && ATT.estate) {
+      cls = 'estate'; k = 'ESTATE TRIP TODAY' + trial; big = 'Estate trip'; bigSm = true;
+      sub = '🚙 ' + (ATT.estate.estate_name || 'Estate'); pill = clock(new Date());
+      line = ['Clock In works from the estate, no office check'];
     } else if (ATT.state === 'not_in') {
       cls = 'notin';
       if (lv && lv.type === 'AM') { big = 'Morning leave'; bigSm = true; sub = lv.label + ' · AM half day · come in by 1:30 PM'; pill = '🌴 AM leave'; pillCls = 'lv'; line = ['Not late until 1:30 PM', 'no lunch break today']; }
@@ -502,6 +513,7 @@
       big = clock(inE.at) + '<small>clocked in</small>'; sub = whereText(inE);
       pill = inE.status === 'pending' ? '⏳ Pending' : '✓ At work';
       if (lvNote) line.push(lvNote);
+      if (ATT.estate) line.push('🚙 ' + (ATT.estate.estate_name || 'Estate trip'));
       line.push(dur(worked) + ' worked');
       // Half days stay on one line: AM leave ends at the usual time (it's on
       // the bar), so say there's no lunch; PM leave says the early finish
@@ -572,11 +584,13 @@
     if (ATT.state === 'out') return whatNowSheet();
     if (ATT.state === 'lunch') return needOffice('lunch_back', 'Back from lunch');
     if (ATT.state === 'done') return sheet('<h4>Done for today</h4><p>Your day is recorded. See the Home card for the details.</p><button class="att-btn" onclick="attClose()">OK</button>');
+    // Full-day leave or Event Day Off: nothing to clock, even if they come
+    // in to work (the day is covered by the leave).
     if (ATT.state === 'leave') return sheet((ATT.leave.edo
-        ? '<h4>🏆 It’s your Event Day Off</h4><p>' + esc(ATT.leave.event ? ATT.leave.event + ' · reward' : 'Your reward day') + ' (full day). There’s nothing to clock in.</p>'
-        : '<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day). There’s nothing to clock in.</p>')
-      + '<div class="att-tips"><b>Came in to work after all?</b> You can still clock in. ' + (ATT.leave.edo ? 'HR will see it next to your Event Day Off so the day can be moved for you.' : 'HR will see it next to your leave so the leave can be cancelled or changed in OPISPRO.') + '</div>'
-      + '<button class="att-btn ghost" style="color:#534AB7;border-color:#C9C2F5;" onclick="attClockInOnLeave()">▶ Clock in anyway</button><button class="att-btn" onclick="attClose()">OK, enjoy my day off</button>');
+        ? '<h4>🏆 It’s your Event Day Off</h4><p>' + esc(ATT.leave.event ? ATT.leave.event + ' · reward' : 'Your reward day') + ' (full day).</p>'
+        : '<h4>🌴 You’re on leave today</h4><p>' + esc(ATT.leave.label) + ' (full day).</p>')
+      + '<div class="att-tips">There’s nothing to clock in or out today, even if you come in to work.</div>'
+      + '<button class="att-btn" onclick="attClose()">OK, enjoy my day off</button>');
   };
   window.attClockInOnLeave = function () { needOffice('clock_in', 'Clock In'); };
   // A clock-in on a full-day leave carries a note for HR.
@@ -588,6 +602,15 @@
     checking(title);
     var r = await checkLocation();
     ATT.busy = false;
+    // Estate trip day: tapping is optional and works from wherever they are
+    // (the location is still recorded, marked "Estate trip").
+    if (ATT.estate && r.location !== 'office') {
+      try {
+        await finishOffice(kind, r, { status: 'ok', reason: 'Estate trip' });
+        done(title + ' · ' + clock(new Date()), '🚙 Estate trip · ' + (ATT.estate.estate_name || '') + (r.distance_m != null ? ' · ' + fmtDist(r.distance_m) + ' from the office' : ''));
+      } catch (e) { sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
+      return;
+    }
     if (r.location === 'office') {
       try {
         await finishOffice(kind, r, Object.assign({ status: 'ok' }, leaveNote(kind)));
@@ -756,6 +779,7 @@
     var r = await checkLocation();
     ATT.busy = false;
     if (r.location === 'office') return saveClockOut(r, {});
+    if (ATT.estate) return saveClockOut(r, { reason: 'Estate trip' });
     sheet('<h4>' + (r.location === 'outside' ? '📍 You’re about ' + esc(fmtDist(r.distance_m)) + ' from the office' : 'Location not confirmed') + '</h4>'
       + '<p>You can still clock out. Say why, and HR will see it marked.</p>'
       + '<select class="att-in" id="att-out-reason"><option>Estate trip</option><option>Work visit / client</option><option value="other">Other…</option></select>'
