@@ -28,6 +28,9 @@
   function mins(d) { d = new Date(d); return d.getHours() * 60 + d.getMinutes(); }
   function dur(m) { m = Math.max(0, Math.round(m)); var h = Math.floor(m / 60), r = m % 60; return h ? h + 'h ' + pad(r) + 'm' : r + ' min'; }
   function fmtDist(m) { return m == null ? '?' : m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
+  // Personal Time Off is charged in whole hours, at least 1h (same rule as
+  // the Time Off screens), on the admin page and the staff web alike.
+  function charged(m) { return Math.max(60, Math.ceil(Math.max(0, m || 0) / 60) * 60); }
   function me() { try { return JSON.parse(localStorage.getItem('mjm_user') || '{}') || {}; } catch (e) { return {}; } }
   async function req(method, path, body) {
     var res = await fetch(SURL + '/rest/v1/' + path, { method: method, headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY, 'Content-Type': 'application/json', 'Prefer': 'return=representation' }, body: body ? JSON.stringify(body) : undefined });
@@ -64,6 +67,7 @@
     + '.aa-tbl td.hl,.aa-tbl tbody tr:hover td.hl{background:#F8D7D7;color:#8A1C1C;font-weight:700}'
     + '.aa-tbl .nw{white-space:nowrap}.aa-tbl .st{font-weight:700;white-space:nowrap}'
     + '.aa-st-Worked{color:#0F6E5C}.aa-st-On-leave,.aa-st-Half-day,.aa-st-Estate-trip{color:#1F63B0}.aa-st-Worked-on-leave-day{color:#854F0B}.aa-st-Not-in{color:#A32D2D}.aa-st-Not-in-yet,.aa-st-Day-off{color:#70827D}'
+    + '.am-tiles{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 14px}.am-t{flex:1 1 0;min-width:110px;background:#fff;border:1px solid #DCE6E0;border-radius:12px;padding:10px 12px}.am-t b{display:block;font-size:19px;color:#111C18}.am-t span{font-size:11.5px;color:#5F6F69}.am-t.bad{background:#FBE9E9;border-color:#F0C4C4}.am-t.bad b{color:#A32D2D}'
     + '.aa-del{border:1px solid #E7B4B4;background:#fff;color:#A32D2D;border-radius:8px;width:26px;height:24px;font-size:12px;cursor:pointer;flex-shrink:0;padding:0}'
     + '.aa-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}'
     + '.aa-in{border:1px solid #C3D2CB;border-radius:9px;padding:7px 10px;font-size:12.5px;font-family:inherit;background:#fff;color:inherit}'
@@ -105,11 +109,14 @@
   }
   // Everything a range of days needs, from one set of requests:
   // taps, leave (OPISPRO), estate trips, personal Time Off and Out for Work.
-  async function loadRange(f, t) {
+  // who (optional, the staff web): { email, name } — only that person's records.
+  async function loadRange(f, t, who) {
     var a = new Date(f + 'T00:00:00'), z = new Date(t + 'T00:00:00'); z.setDate(z.getDate() + 1);
     var range = '=gte.' + encodeURIComponent(a.toISOString()), rangeEnd = '=lt.' + encodeURIComponent(z.toISOString());
     var ctx = { events: [], leaves: {}, estate: {}, personal: {}, work: {} };
-    try { ctx.events = (await req('GET', 'attendance_events?at' + range + '&at' + rangeEnd + '&order=at.asc&limit=20000')) || []; } catch (e) {}
+    var mine = who ? '&staff_email=eq.' + encodeURIComponent(who.email) : '';
+    var mineOr = who ? '&or=' + encodeURIComponent('(staff_email.ilike."' + who.email.replace(/"/g, '') + '",staff_name.ilike."' + (who.name || who.email).replace(/"/g, '') + '")') : '';
+    try { ctx.events = (await req('GET', 'attendance_events?at' + range + '&at' + rangeEnd + mine + '&order=at.asc&limit=20000')) || []; } catch (e) {}
     ctx.leaves = await leavesFor(f, Math.round((z - a) / 86400000));
     function put(map, day, email, row) { ((map[day] = map[day] || {})[email] = map[day][email] || []).push(row); }
     function emailOf(r) {
@@ -118,17 +125,17 @@
       return p && p.email ? p.email.toLowerCase() : '';
     }
     try {
-      ((await req('GET', 'estate_trips?trip_date=gte.' + f + '&trip_date=lte.' + t + '&limit=2000')) || []).forEach(function (r) {
+      ((await req('GET', 'estate_trips?trip_date=gte.' + f + '&trip_date=lte.' + t + mineOr + '&limit=2000')) || []).forEach(function (r) {
         var em = emailOf(r); if (em) ((ctx.estate[r.trip_date] = ctx.estate[r.trip_date] || {})[em] = r);
       });
     } catch (e) {}
     try {
-      ((await req('GET', 'time_off_records?time_out' + range + '&time_out' + rangeEnd + '&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.asc&limit=5000')) || []).forEach(function (r) {
+      ((await req('GET', 'time_off_records?time_out' + range + '&time_out' + rangeEnd + mineOr + '&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.asc&limit=5000')) || []).forEach(function (r) {
         var em = emailOf(r); if (em) put(ctx.personal, ymd(new Date(r.time_out)), em, r);
       });
     } catch (e) {}
     try {
-      ((await req('GET', 'work_outings?time_out' + range + '&time_out' + rangeEnd + '&entry_type=neq.voided&order=time_out.asc&limit=5000')) || []).forEach(function (r) {
+      ((await req('GET', 'work_outings?time_out' + range + '&time_out' + rangeEnd + mineOr + '&entry_type=neq.voided&order=time_out.asc&limit=5000')) || []).forEach(function (r) {
         if (new Date(r.time_out).getTime() > Date.now()) return; // planned, not started
         var em = emailOf(r); if (em) put(ctx.work, ymd(new Date(r.time_out)), em, r);
       });
@@ -260,7 +267,7 @@
     personal.forEach(function (p) {
       var a = new Date(p.time_out), b = p.time_in ? new Date(p.time_in) : null;
       var mn = b ? (p.duration_minutes != null ? p.duration_minutes : (b - a) / 60000) : null;
-      var ch = mn != null && typeof timeOffChargedMinutes === 'function' ? timeOffChargedMinutes(mn) : null;
+      var ch = mn != null ? charged(mn) : null;
       r.personal.push({ a: a, b: b, text: span(a, b) + (mn != null ? ' · ' + dur(mn) + (ch != null && ch !== mn ? ' (' + Math.round(ch / 60) + 'h charged)' : '') : '') + (p.reason ? ' · ' + p.reason : '') + (p.entry_type === 'backfilled' ? ' · 📝 logged later' : '') });
     });
     work.forEach(function (w) {
@@ -452,7 +459,7 @@
         if (f.text === 'Not in') t.notin++;
       });
       (((A.tctx.personal[r.day] || {})[r.email]) || []).forEach(function (p) {
-        if (p.time_in) t.personal += typeof timeOffChargedMinutes === 'function' ? timeOffChargedMinutes(p.duration_minutes != null ? p.duration_minutes : (new Date(p.time_in) - new Date(p.time_out)) / 60000) : 0;
+        if (p.time_in) t.personal += charged(p.duration_minutes != null ? p.duration_minutes : (new Date(p.time_in) - new Date(p.time_out)) / 60000);
       });
     });
     function item(label, val, bad) { return '<span style="white-space:nowrap;' + (bad ? 'background:#F8D7D7;color:#8A1C1C;font-weight:700;border-radius:6px;padding:2px 7px;' : '') + '">' + label + ' <b>' + val + '</b></span>'; }
@@ -528,6 +535,9 @@
     var cols = COLS.concat(trialCol ? [{ h: 'Trial', w: 7 }] : []);
     var data = rows.map(function (r) { var v = reportRows(r); if (trialCol) v.push(r.trial ? 'Yes' : ''); return v; });
     var name = 'attendance-' + (A.view === 'table' && A.staff ? nameOf(A.staff).replace(/[^A-Za-z0-9]+/g, '-') + '-' : '') + f + (t !== f ? '-to-' + t : '');
+    await writeReport(rows, cols, data, name);
+  };
+  async function writeReport(rows, cols, data, name) {
     try {
       await loadExcel();
       var wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Attendance', { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -554,7 +564,7 @@
       saveBlob(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' }), name + '.csv');
       alert('Excel couldn’t be prepared just now, so a plain CSV was downloaded instead (same columns, no red highlights).');
     }
-  };
+  }
 
   // ── ⏳ To confirm ──
   function confirmHtml() {
@@ -694,4 +704,132 @@
       L.circle([lat, lng], { radius: s.radius_m || 30, color: '#0F6E5C', fillColor: '#2BC48A', fillOpacity: 0.2 }).addTo(map);
     }).catch(function () { el.innerHTML = '<div class="aa-note" style="padding:16px;">Map couldn’t load. <a href="https://www.google.com/maps?q=' + lat + ',' + lng + '" target="_blank" rel="noopener">Open in Google Maps</a></div>'; });
   }
+
+  // ── 📋 My Attendance (staff web: the laptop layout of the staff app) ──
+  // Same records, rules and red cells as HR's ▦ Table, for the signed-in
+  // person only. Read-only. Shown to whoever the round button is shown to
+  // (the testers while on trial), and only on the laptop layout.
+  var MY = { from: '', to: '', filter: 'all', ctx: null, who: null, ok: false };
+  function myBox() { return document.getElementById('att-my'); }
+  function myAllowed(s, email) {
+    if (!s || !email) return false;
+    if (s.status === 'everyone') return true;
+    if (s.status === 'testers') return (s.testers || []).map(function (e) { return String(e).toLowerCase(); }).indexOf(email.toLowerCase()) !== -1;
+    return false;
+  }
+  async function mySetup() {
+    var u = me(), email = (u.email || '').toLowerCase();
+    try { var s = await req('GET', 'attendance_settings?id=eq.1'); A.settings = s && s[0]; } catch (e) { A.settings = null; }
+    MY.ok = myAllowed(A.settings, email);
+    var nav = document.getElementById('dsknav-myatt');
+    if (nav) nav.style.display = MY.ok ? '' : 'none';
+    if (!MY.ok) return false;
+    var trial = document.getElementById('dsknav-myatt-trial');
+    if (trial) trial.style.display = A.settings.status === 'testers' ? '' : 'none';
+    try { A.profiles = (await req('GET', 'profiles?select=email,full_name,opispro_user_id&email=ilike.' + encodeURIComponent(email))) || []; }
+    catch (e) { try { A.profiles = (await req('GET', 'profiles?select=email,full_name&email=ilike.' + encodeURIComponent(email))) || []; } catch (e2) { A.profiles = []; } }
+    A.profiles = A.profiles.filter(function (x) { return (x.email || '').toLowerCase() === email; }).slice(0, 1);
+    if (!A.profiles.length) A.profiles = [{ email: email, full_name: u.name || u.full_name || email }];
+    MY.who = { email: email, name: A.profiles[0].full_name || u.name || email };
+    try {
+      var sp = (await req('GET', 'attendance_special_days?order=day.asc')) || [];
+      A.specials = {}; sp.forEach(function (x) { A.specials[x.day] = x; });
+    } catch (e) { A.specials = {}; }
+    return true;
+  }
+  if (document.getElementById('dsknav-myatt')) {
+    var mySetupRun = function () { mySetup().catch(function () {}); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mySetupRun); else mySetupRun();
+  }
+  function monthOf(which) {
+    var n = new Date(), first = new Date(n.getFullYear(), n.getMonth() - (which === 'last' ? 1 : 0), 1);
+    return [ymd(first), which === 'last' ? ymd(new Date(first.getFullYear(), first.getMonth() + 1, 0)) : ymd()];
+  }
+  window.attMyLoad = async function () {
+    injectCss();
+    var b = myBox(); if (!b) return;
+    if (!isLaptop()) { b.innerHTML = myPhoneNote(); return; }
+    b.innerHTML = '<div class="aa-note" style="padding:14px;">Loading…</div>';
+    if (!MY.who && !(await mySetup())) { b.innerHTML = '<div class="aa-card aa-note">My Attendance isn’t available for you yet.</div>'; return; }
+    if (!MY.from) { var m = monthOf('this'); MY.from = m[0]; MY.to = m[1]; }
+    await myFetch(); myRender();
+  };
+  function myPhoneNote() { return '<div class="aa-card aa-note">📋 My Attendance is on the laptop: open MJMConnect on a computer to see your records.</div>'; }
+  async function myFetch() { MY.ctx = await loadRange(MY.from, MY.to, MY.who); }
+  window.attMyMonth = async function (which) { var m = monthOf(which); MY.from = m[0]; MY.to = m[1]; myBox().innerHTML = '<div class="aa-note" style="padding:14px;">Loading…</div>'; await myFetch(); myRender(); };
+  window.attMyRange = async function (which, v) {
+    if (!v) return;
+    if (v > ymd()) v = ymd();
+    if (which === 'from') { MY.from = v; if (MY.to < v) MY.to = v; } else { MY.to = v; if (MY.from > v) MY.from = v; }
+    await myFetch(); myRender();
+  };
+  window.attMyFilter = function (f) { MY.filter = f; myRender(); };
+  function myRows() {
+    var out = [];
+    daysIn(MY.from, MY.to).forEach(function (d) {
+      var r = personDay(d, MY.who.email, MY.ctx);
+      if (r.status === 'Day off' && !r.inE) return; // Sundays / company days off with nothing on them
+      out.push(r);
+    });
+    return out.reverse(); // newest first
+  }
+  function myRender() {
+    var b = myBox(); if (!b) return;
+    if (!isLaptop()) { b.innerHTML = myPhoneNote(); return; }
+    var rows = myRows(), t = { worked: 0, late: 0, lateMin: 0, lunch: 0, early: 0, notin: 0, leave: 0, estate: 0, personal: 0, mins: 0 };
+    rows.forEach(function (r) {
+      if (r.inE) t.worked++;
+      if (r.status === 'On leave') t.leave += 1; else if (r.status === 'Half day') t.leave += 0.5;
+      if (r.status === 'Estate trip') t.estate++;
+      if (r.worked != null) t.mins += r.worked;
+      r.flags.forEach(function (f) {
+        if (/^Late /.test(f.text)) { t.late++; var mm = /(\d+)h (\d+)m/.exec(f.text); t.lateMin += mm ? +mm[1] * 60 + +mm[2] : parseInt(f.text.replace(/\D+/g, ''), 10) || 0; }
+        if (/^Long lunch|^Lunch outside|^Back from lunch|^No back from lunch/.test(f.text)) t.lunch++;
+        if (/^Left early/.test(f.text)) t.early++;
+        if (f.text === 'Not in') t.notin++;
+      });
+      (((MY.ctx.personal[r.day] || {})[r.email]) || []).forEach(function (p) {
+        if (p.time_in) t.personal += charged(p.duration_minutes != null ? p.duration_minutes : (new Date(p.time_in) - new Date(p.time_out)) / 60000);
+      });
+    });
+    function tile(v, l, bad) { return '<div class="am-t' + (bad ? ' bad' : '') + '"><b>' + v + '</b><span>' + l + '</span></div>'; }
+    var leaveTxt = t.leave % 1 ? Math.floor(t.leave) + '½' : String(t.leave);
+    if (leaveTxt === '0½') leaveTxt = '½';
+    var m = monthOf('this'), l = monthOf('last'), seg = MY.from === m[0] && MY.to === m[1] ? 'this' : MY.from === l[0] && MY.to === l[1] ? 'last' : '';
+    var flagged = rows.filter(function (r) { return r.flags.length; }).length, lv = rows.filter(isLeave).length;
+    var shown = rows.filter(function (r) { return MY.filter === 'flagged' ? r.flags.length : MY.filter === 'leave' ? isLeave(r) : true; });
+    var h = '<div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;">'
+      + '<div><div style="font-size:22px;font-weight:800;color:var(--text-primary,#111C18);">My Attendance</div><div class="aa-note" style="margin-top:2px;">Your own clock in / out records · read-only</div></div>'
+      + '<div class="aa-bar" style="margin:0;"><span class="aa-seg"><button class="' + (seg === 'this' ? 'on' : '') + '" onclick="attMyMonth(\'this\')">This month</button><button class="' + (seg === 'last' ? 'on' : '') + '" onclick="attMyMonth(\'last\')">Last month</button></span>'
+      + '<input type="date" class="aa-in" value="' + MY.from + '" max="' + ymd() + '" onchange="attMyRange(\'from\', this.value)"> to <input type="date" class="aa-in" value="' + MY.to + '" max="' + ymd() + '" onchange="attMyRange(\'to\', this.value)">'
+      + '<button class="aa-btn ghost" style="padding:7px 12px;" onclick="attMyDownload()">⬇ Download</button></div></div>'
+      + '<div class="am-tiles">' + tile(t.worked, 'Days worked') + tile(t.late ? t.late + '× · ' + t.lateMin + ' min' : '0', 'Late', t.late)
+      + tile(t.lunch, 'Lunch issues', t.lunch) + tile(t.early, 'Left early', t.early) + tile(t.notin, 'Not in', t.notin)
+      + tile(leaveTxt, 'Leave days') + tile(t.estate, 'Estate trips') + tile(Math.round(t.personal / 60) + 'h', 'Personal Time Off') + tile(dur(t.mins), 'Hours worked') + '</div>'
+      + '<div class="aa-bar">' + [['all', 'All', rows.length], ['flagged', 'Flagged', flagged], ['leave', '🌴 Leave / trip', lv]].map(function (x) {
+        return '<button class="aa-pill' + (MY.filter === x[0] ? ' on' : '') + '" onclick="attMyFilter(\'' + x[0] + '\')">' + x[1] + ' ' + x[2] + '</button>';
+      }).join('') + '</div>';
+    if (!shown.length) { b.innerHTML = h + '<div class="aa-card aa-note">Nothing to show for these dates' + (MY.filter !== 'all' ? ' in this filter' : '') + '.</div>'; return; }
+    var cols = COLS.filter(function (c, j) { return j !== 1; });
+    h += '<div class="aa-tbl-wrap" style="max-height:none;"><table class="aa-tbl" style="min-width:1000px;"><thead><tr>' + cols.map(function (c) { return '<th>' + esc(c.h) + '</th>'; }).join('') + '</tr></thead><tbody>'
+      + shown.map(function (r) {
+        var v = reportRows(r); v.splice(1, 1);
+        var dd = new Date(r.day + 'T00:00:00'); v[0] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dd.getDay()] + ' ' + dd.getDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][dd.getMonth()];
+        return '<tr style="cursor:default;">' + cols.map(function (c, j) {
+          var cls = [];
+          if (c.cell && hl(r, c.cell)) cls.push('hl');
+          if (j === 1) cls.push('st aa-st-' + String(v[j]).replace(/ /g, '-'));
+          if (j === 0 || j === 3 || j === 4 || j === 5 || j === 8) cls.push('nw');
+          return '<td class="' + cls.join(' ') + '">' + esc(v[j]).replace(/\n/g, '<br>') + '</td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>'
+      + '<div class="aa-note" style="margin-top:8px;">The time behind each flag is in red. Something not right? Please talk to HR.</div>';
+    b.innerHTML = h;
+  }
+  window.attMyDownload = async function () {
+    var rows = myRows().reverse(), cols = COLS.filter(function (c, j) { return j !== 1; });
+    var data = rows.map(function (r) { var v = reportRows(r); v.splice(1, 1); return v; });
+    await writeReport(rows, cols, data, 'my-attendance-' + MY.from + (MY.to !== MY.from ? '-to-' + MY.to : ''));
+  };
+  if (LAPTOP.addEventListener) LAPTOP.addEventListener('change', function () { if (MY.ctx && myBox()) myRender(); else if (myBox() && myBox().offsetParent) attMyLoad(); });
 })();
