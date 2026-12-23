@@ -390,6 +390,7 @@ function restoreLastTab() {
     if (vehicle && typeof selectVehicle === 'function') selectVehicle(vehicle);
   }
   if (name === 'faulty' && typeof initFaultyTab === 'function') initFaultyTab();
+  if (name === 'myatt' && typeof attMyLoad === 'function') attMyLoad();
 }
 
 // ── Auth / Profile ──

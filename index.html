@@ -960,6 +960,9 @@
   <div class="dsk-item" id="dsknav-leave" onclick="switchTabByName('leave')"><i class="ti ti-calendar-check"></i>Leave</div>
 
   <div class="dsk-section-label">My Requests</div>
+  <!-- 📋 My Attendance: js/attendance-admin.js shows it to whoever the round
+       button is for (the testers while on trial). Laptop layout only. -->
+  <div class="dsk-item" id="dsknav-myatt" style="display:none;" onclick="switchNav('myatt');attMyLoad()"><i class="ti ti-list-check"></i>My Attendance<span id="dsknav-myatt-trial" style="margin-left:auto;background:#FCEFD9;color:#8A5A0B;font-size:9px;font-weight:800;border-radius:6px;padding:1px 6px;">TRIAL</span></div>
   <div class="dsk-item" id="dsknav-timeoff" onclick="switchNav('timeoff');loadTimeOff()"><i class="ti ti-clock"></i>Time Off</div>
   <div class="dsk-item" id="dsknav-book" onclick="switchNav('book');initBookTab()"><i class="ti ti-car"></i>Booking</div>
   <div class="dsk-item" id="dsknav-faulty" onclick="switchNav('faulty');initFaultyTab()"><i class="ti ti-clipboard-x"></i>Faulty Complain</div>
@@ -1297,6 +1300,10 @@
     </div><!-- /estatetrip -->
 
     <!-- ── TIME OFF ── -->
+    <div class="screen-section" id="screen-myatt">
+      <div id="att-my"></div>
+    </div>
+
     <div class="screen-section" id="screen-timeoff">
       <!-- 🚶 Personal | 💼 Work -- Personal is the Time Off below, unchanged;
            Work is "Out for Work" (js/work-outings.js), which never counts
@@ -1717,6 +1724,7 @@
 <script src="js/timeoff-plan.js"></script>
 <script src="js/time-wheel.js"></script>
 <script src="js/attendance.js"></script>
+<script src="js/attendance-admin.js"></script>
 
 <!-- Day detail modal -->
 <div id="staff-day-modal" style="display:none;position:fixed;inset:0;z-index:999;background:rgba(0,0,0,0.45);" onclick="closeStaffDayModal()">
