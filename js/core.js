@@ -599,6 +599,9 @@ function hasUnsavedInput() {
     if (el.tagName === 'INPUT' && !textTypes[el.type]) continue;
     if (el.offsetParent === null) continue;
     if (el.id && el.id.indexOf('search') !== -1) continue;
+    // Filled in by the page itself and not changed since (e.g. the
+    // Attendance report's date filters) isn't someone's typing.
+    if (el.value === el.defaultValue) continue;
     if (el.value && el.value.trim()) return true;
   }
   return false;
@@ -606,7 +609,7 @@ function hasUnsavedInput() {
 
 function initVersionCheck() {
   var selfUrl = location.pathname.split('/').pop() || 'index.html';
-  var knownTag = null;
+  var knownTag = null, seenTag = null;
   var checking = false;
 
   // The page plus every script it loads from this site -- most updates
@@ -633,7 +636,10 @@ function initVersionCheck() {
       var tag = tags.join('|');
       if (!tag.replace(/\|/g, '')) return;
       if (knownTag === null) { knownTag = tag; return; }
-      if (tag === knownTag) return;
+      if (tag === knownTag) { seenTag = null; return; }
+      // Only act once the same new version is seen on two checks in a row, so
+      // a brief mix of old and new files while the site updates doesn't count.
+      if (tag !== seenTag) { seenTag = tag; setTimeout(checkForUpdate, 30000); return; }
       // Safe to apply quietly unless it would blow away something
       // someone's mid-typing -- only then fall back to the banner.
       if (hasUnsavedInput()) showUpdateBanner();
