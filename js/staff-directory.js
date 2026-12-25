@@ -2,8 +2,8 @@
 // Everyone's name, email, extension and birthday (day and month), as HR
 // keeps them in admin -> Staff Details (docs/staff-directory-birthday.sql).
 // Birthdays HR has hidden aren't shown. Staff can't change anything here.
-// An extension can only be dialled from a desk phone, so Ext shows the
-// number large with a Copy button rather than trying to call it.
+// An extension can only be dialled from an office desk phone, so Ext is just
+// shown, not tappable. Email opens the device's mail app.
 
 var SD = { rows: null, q: '' };
 var SD_TINTS = [['#E3F2EC', '#0F6E5C'], ['#FCEFD9', '#8A5A0B'], ['#E6EEFB', '#1F63B0'], ['#F6E3EF', '#8A1C5C'], ['#EDE7FB', '#5B3CB0']];
@@ -46,36 +46,11 @@ function sdList() {
     html += '<div class="sd-row"><div class="sd-av" style="background:' + t[0] + ';color:' + t[1] + ';">' + escHtml(sdInitials(name)) + '</div>'
       + '<div class="sd-info"><div class="sd-nm">' + escHtml(name) + '</div><div class="sd-em">' + escHtml(r.email) + '</div>' + (bd ? '<div class="sd-bd">' + bd + '</div>' : '') + '</div>'
       + '<div class="sd-act">'
-      + (r.ext ? '<button type="button" class="sd-btn sd-ext" onclick="sdExt(' + SD.rows.indexOf(r) + ')"><i class="ti ti-phone"></i>Ext ' + escHtml(r.ext) + '</button>' : '')
+      + (r.ext ? '<div class="sd-btn sd-ext" title="Dial from your desk phone"><i class="ti ti-phone"></i>Ext ' + escHtml(r.ext) + '</div>' : '')
       + '<a class="sd-btn sd-mail" href="mailto:' + encodeURIComponent(r.email).replace(/%40/g, '@') + '"><i class="ti ti-mail"></i>Email</a></div></div>';
   });
   if (!list.length) html += '<div class="card"><div style="font-size:12.5px;color:var(--text-secondary);text-align:center;padding:10px 0;">No one matches “' + escHtml(SD.q) + '”.</div></div>';
   box.innerHTML = html;
-}
-
-function sdCloseExt() { var el = document.getElementById('sd-ext-sheet'); if (el) el.remove(); }
-function sdExt(i) {
-  var r = SD.rows && SD.rows[i];
-  if (!r || !r.ext) return;
-  sdCloseExt();
-  var el = document.createElement('div'); el.id = 'sd-ext-sheet';
-  el.innerHTML = '<div class="sd-sheet-bg" onclick="sdCloseExt()"></div><div class="sd-sheet">'
-    + '<div class="sd-sheet-grab"></div>'
-    + '<div style="font-size:14px;font-weight:700;color:var(--text-secondary);">' + escHtml(r.full_name || r.email) + '</div>'
-    + '<div class="sd-sheet-ext">Ext ' + escHtml(r.ext) + '</div>'
-    + '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:16px;">Dial this from your desk phone.</div>'
-    + '<button type="button" class="book-btn-primary" id="sd-copy" style="background:var(--green-dark);margin-bottom:8px;" onclick="sdCopy(\'' + escHtml(String(r.ext).replace(/[\\']/g, '')) + '\')"><i class="ti ti-copy"></i> Copy number</button>'
-    + '<button type="button" class="sd-sheet-close" onclick="sdCloseExt()">Close</button></div>';
-  document.body.appendChild(el);
-}
-function sdCopy(v) {
-  var done = function () { var b = document.getElementById('sd-copy'); if (b) b.innerHTML = '<i class="ti ti-check"></i> Copied'; };
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, function () { sdCopyOld(v); done(); });
-  else { sdCopyOld(v); done(); }
-}
-function sdCopyOld(v) {
-  var t = document.createElement('textarea'); t.value = v; t.style.position = 'fixed'; t.style.opacity = '0';
-  document.body.appendChild(t); t.select(); try { document.execCommand('copy'); } catch (e) {} t.remove();
 }
 
 document.addEventListener('DOMContentLoaded', function () {
