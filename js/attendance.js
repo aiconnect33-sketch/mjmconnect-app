@@ -134,8 +134,9 @@
       if (upW && upW[0]) { var msW = new Date(upW[0].time_out).getTime() - Date.now() + 1500; if (msW > 0) ATT.woTimer = setTimeout(load, msW); }
     } catch (e) {}
     try {
-      var p = await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.desc&limit=1');
-      ATT.openPersonal = p && p[0] || null;
+      var p = await req('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(u.email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&order=time_out.desc&limit=3');
+      // Waiting for HR to fix its Time In (they forgot I'm Back): they're back.
+      ATT.openPersonal = (p || []).find(function (x) { return x.fix_status !== 'pending'; }) || null;
     } catch (e) { ATT.openPersonal = null; }
     // Missed Time Off logged for today (shown as "📝 Logged later").
     try {

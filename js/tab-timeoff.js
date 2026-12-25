@@ -85,8 +85,94 @@ function timeoffRecordChargedMinutes(r) {
   // same minute it was opened -- a truthy check here was silently charging
   // those as 0 instead of the 1h minimum.
   if (r.duration_minutes != null) return chargedMinutes(r.duration_minutes);
+  // Waiting for HR to fix the Time In: count the time they asked for.
+  if (!r.time_in && tfFixPending(r)) return chargedMinutes(timeoffMinutesBetween(r.time_out, r.fix_time_in));
   if (!r.time_in) return chargedMinutes(timeoffMinutesBetween(r.time_out, Date.now()));
   return 0;
+}
+
+// ── Forgot to tap I'm Back: ask HR to fix the Time In ──
+// Offered only once I'm Back is locked (over the 2h trip limit or the 4h
+// month limit). Staff can't change the time themselves: they send the time
+// they came back and why, and HR approves, uses another time or rejects it
+// in admin → Time Off Report (docs/timeoff-fix-request.sql). One request per
+// trip; a rejected one goes the usual Request Cancellation way.
+function tfFixPending(r) { return !!(r && r.fix_status === 'pending' && r.fix_time_in && !r.time_in); }
+function tfFixLinkHtml(r) {
+  if (r.fix_status === 'rejected') {
+    return '<div style="font-size:12px;color:var(--red-text);margin-top:10px;text-align:center;">HR didn’t approve the Time In you asked for'
+      + (r.fix_time_in ? ' (' + formatClock(new Date(r.fix_time_in)) + ')' : '') + '. Please request a cancellation.</div>';
+  }
+  return '<div style="font-size:12px;color:var(--text-secondary);margin-top:10px;text-align:center;">Came back earlier and forgot to tap? '
+    + '<a style="color:var(--text-secondary);text-decoration:underline;font-weight:600;cursor:pointer;" onclick="tfShowFixSheet(' + r.id + ')">Ask HR to check</a></div>';
+}
+function tfWaitingHtml(r) {
+  var out = new Date(r.time_out), tin = new Date(r.fix_time_in);
+  return '<div class="to-out-banner" style="background:#FFF8E6;border-color:#E0B85C;">'
+    + '<div class="to-status-line" style="color:#8A5A0B;">⏳ WAITING FOR HR</div>'
+    + '<div class="to-reason-line">' + escHtml(r.reason) + '</div>'
+    + '<div class="to-time-line">Out ' + formatClock(out) + ' · you said you came back at <b>' + formatClock(tin) + '</b></div>'
+    + '<div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">Sent ' + formatClock(new Date(r.fix_requested_at || Date.now())) + (r.fix_reason ? ' · “' + escHtml(r.fix_reason) + '”' : '') + '</div>'
+    + '<div style="font-size:12px;color:#8A5A0B;margin-top:8px;font-weight:600;">HR will check and fix your Time In. You’ll get a notification when it’s decided.</div></div>';
+}
+function tfCloseFixSheet() { var el = document.getElementById('tf-fix-sheet'); if (el) el.remove(); }
+function tfShowFixSheet(id) {
+  var r = (timeoffState.allRecords || []).find(function (x) { return x.id === id; });
+  if (!r) return;
+  tfCloseFixSheet();
+  var out = new Date(r.time_out);
+  var el = document.createElement('div');
+  el.id = 'tf-fix-sheet';
+  el.innerHTML = '<div style="position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:9998;" onclick="tfCloseFixSheet()"></div>'
+    + '<div style="position:fixed;left:0;right:0;bottom:0;z-index:9999;background:var(--surface,#fff);border-radius:20px 20px 0 0;padding:18px 18px 26px;max-width:520px;margin:0 auto;box-shadow:0 -6px 24px rgba(0,0,0,.15);">'
+    + '<div style="width:40px;height:4px;background:var(--border);border-radius:2px;margin:0 auto 12px;"></div>'
+    + '<div style="font-size:17px;font-weight:800;">Ask HR to fix my Time In</div>'
+    + '<div style="font-size:12.5px;color:var(--text-secondary);margin:4px 0 14px;">🚶 ' + escHtml(r.reason) + ' · out at ' + formatClock(out) + '</div>'
+    + '<label class="book-form-label">What time did you come back?</label>'
+    + '<input class="book-form-input" type="time" id="tf-fix-time" oninput="tfFixPreview(' + id + ')" style="font-size:16px;font-weight:700;">'
+    + '<div id="tf-fix-note" style="font-size:11.5px;font-weight:700;margin:4px 0 12px;min-height:15px;"></div>'
+    + '<label class="book-form-label">Why didn’t you tap I’m Back? <span style="color:var(--red-text);">*</span></label>'
+    + '<input class="book-form-input" id="tf-fix-reason" maxlength="200" placeholder="e.g. Went straight into a meeting" style="margin-bottom:12px;">'
+    + '<div style="font-size:11.5px;color:var(--text-secondary);background:var(--bg);border-radius:10px;padding:8px 10px;margin-bottom:14px;line-height:1.45;">HR will see this request with your reason. Until HR approves, your Time Off stays open.</div>'
+    + '<button class="book-btn-primary" id="tf-fix-send" style="background:var(--green-dark);margin-bottom:8px;" onclick="tfSendFix(' + id + ')">Send to HR</button>'
+    + '<button style="width:100%;border:none;background:none;font:inherit;font-weight:700;color:var(--text-secondary);padding:8px;cursor:pointer;" onclick="tfCloseFixSheet()">Cancel</button></div>';
+  document.body.appendChild(el);
+}
+// The time they type, on the trip's own day. null with a message if it can't be used.
+function tfFixTime(r) {
+  var v = (document.getElementById('tf-fix-time') || {}).value;
+  if (!v) return { err: '' };
+  var out = new Date(r.time_out), t = new Date(out);
+  t.setHours(parseInt(v.slice(0, 2), 10), parseInt(v.slice(3, 5), 10), 0, 0);
+  var mins = timeoffMinutesBetween(out, t);
+  if (t <= out) return { err: 'That’s before you went out (' + formatClock(out) + ').' };
+  if (t.getTime() > Date.now()) return { err: 'That time hasn’t come yet.' };
+  if (mins > TIMEOFF_PER_TRIP_CAP_MIN) return { err: 'That’s over 2 hours out. Please request a cancellation instead.' };
+  return { t: t, mins: mins };
+}
+function tfFixPreview(id) {
+  var r = (timeoffState.allRecords || []).find(function (x) { return x.id === id; }), note = document.getElementById('tf-fix-note');
+  if (!r || !note) return;
+  var f = tfFixTime(r);
+  if (f.err != null) { note.style.color = 'var(--red-text)'; note.textContent = f.err; return; }
+  note.style.color = 'var(--green-dark)';
+  note.textContent = 'That’s ' + formatDuration(f.mins) + ' out · ' + formatChargedHours(chargedMinutes(f.mins)) + ' will be charged if HR approves';
+}
+async function tfSendFix(id) {
+  var r = (timeoffState.allRecords || []).find(function (x) { return x.id === id; });
+  if (!r) return;
+  var f = tfFixTime(r), reason = ((document.getElementById('tf-fix-reason') || {}).value || '').trim();
+  if (!f.t) { alert(f.err || 'Please choose the time you came back.'); return; }
+  if (!reason) { alert('Please say why you didn’t tap I’m Back.'); return; }
+  var btn = document.getElementById('tf-fix-send'); if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+  try {
+    await sbWrite('PATCH', 'time_off_records', { fix_time_in: f.t.toISOString(), fix_reason: reason, fix_requested_at: new Date().toISOString(), fix_status: 'pending' }, 'id=eq.' + id + '&time_in=is.null');
+    tfCloseFixSheet();
+    loadTimeOff();
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Send to HR'; }
+    alert('Could not send your request. Please try again.');
+  }
 }
 
 // Per staff member, walks that month's countable records in chronological
@@ -528,7 +614,9 @@ function renderTimeOffStatus(openRecord, monthlyMinutes) {
         + '<button class="book-btn-ghost" style="margin:0 0 10px;opacity:0.5;cursor:not-allowed;" disabled>📝 Log a Missed Time Off</button>'
       : '<button class="book-btn-ghost" style="border-color:var(--red-text);color:var(--red-text);margin:0 0 10px;" onclick="showBackfillForm()">📝 Log a Missed Time Off</button>');
 
-  if (openRecord) {
+  if (openRecord && tfFixPending(openRecord)) {
+    html += tfWaitingHtml(openRecord);
+  } else if (openRecord) {
     var out = new Date(openRecord.time_out);
     var elapsedMin = timeoffMinutesBetween(out, Date.now());
     var elapsedLabel = formatDuration(elapsedMin);
@@ -559,6 +647,7 @@ function renderTimeOffStatus(openRecord, monthlyMinutes) {
         + '<div class="to-warn red">'
         + '<b>⚠ ' + warnTitle + '</b>' + warnBody
         + '<button style="width:100%;margin-top:10px;background:var(--red-text);color:#fff;border:none;border-radius:var(--radius-sm);padding:9px;font-size:11.5px;font-weight:700;" onclick="requestCancelTimeOff(' + openRecord.id + ')">↩ Request Cancellation</button>'
+        + tfFixLinkHtml(openRecord)
         + '</div>';
     } else {
       var charged = chargedMinutes(elapsedMin);
@@ -669,8 +758,9 @@ function renderTimeOffRow(r, myEmailLow, canManageAll, sectionKey) {
   var out = new Date(r.time_out);
   var isPending = r.entry_type === 'cancel_pending';
   var stillOpen = !r.time_in;
-  var timeLabel = formatClock(out) + (r.time_in ? ' → ' + formatClock(new Date(r.time_in)) : ' → still out');
-  var actualMin = r.time_in ? r.duration_minutes : timeoffMinutesBetween(out, Date.now());
+  var fixWait = tfFixPending(r);
+  var timeLabel = formatClock(out) + (r.time_in ? ' → ' + formatClock(new Date(r.time_in)) : fixWait ? ' → ' + formatClock(new Date(r.fix_time_in)) + '? · HR checking' : ' → still out');
+  var actualMin = r.time_in ? r.duration_minutes : fixWait ? timeoffMinutesBetween(out, r.fix_time_in) : timeoffMinutesBetween(out, Date.now());
   var charged = chargedMinutes(actualMin);
   var overCap = actualMin > TIMEOFF_PER_TRIP_CAP_MIN;
   // Even a trip well under the 2h/trip cap can be the one that tipped this
@@ -681,11 +771,13 @@ function renderTimeOffRow(r, myEmailLow, canManageAll, sectionKey) {
   var flagged = overCap || monthlyTrigger;
   var badge = isPending
     ? '<span class="badge badge-amber">Pending Cancellation</span>'
+    : fixWait ? '<span class="badge" style="background:#FFF1C9;color:#8A5A0B;">⏳ Waiting for HR</span>'
     : (flagged
       ? '<span class="badge badge-urgent">' + formatChargedHours(charged) + ' charged</span>'
       : '<span class="badge badge-blue">' + formatChargedHours(charged) + ' charged</span>');
   var entryNote = r.entry_type === 'edited' ? ' <span style="color:var(--amber-text);font-weight:700;">(edited)</span>'
     : r.entry_type === 'backfilled' ? ' <span style="color:var(--red-text);font-weight:700;">(backfilled)</span>' : '';
+  if (r.fix_status === 'approved') entryNote += ' <span style="color:#1F63B0;font-weight:700;" title="' + escHtml('Asked for ' + (r.fix_time_in ? formatClock(new Date(r.fix_time_in)) : '') + (r.fix_reason ? ' · “' + r.fix_reason + '”' : '') + (r.fix_reviewed_by ? ' · approved by ' + r.fix_reviewed_by : '')) + '">✓ Time In fixed by HR</span>';
   var reasonLabel = isMine ? escHtml(r.reason) : (escHtml(timeoffDisplayName(r)) + ' — ' + escHtml(r.reason));
   if (isPending) reasonLabel = '<span style="text-decoration:line-through;">' + reasonLabel + '</span>';
   var key = sectionKey + '-' + r.id;
@@ -935,7 +1027,7 @@ async function startTimeOff(timeOutDate) {
   try {
     var existing = await fetch(SURL + '/rest/v1/time_off_records?staff_email=eq.' + encodeURIComponent(me.email) + '&time_in=is.null&entry_type=neq.cancel_pending&limit=1',
       { headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY } }).then(function (r) { return r.json(); });
-    if (existing && existing.length) { alert('You already have an open Time Off. Time In on that one first.'); return; }
+    if (existing && existing.length) { alert(existing.some(function (x) { return x.fix_status === 'pending'; }) ? 'Your last Time Off is waiting for HR to fix its Time In. You can start a new one once HR has decided.' : 'You already have an open Time Off. Time In on that one first.'); return; }
     if (typeof woMyOpenOuting === 'function' && await woMyOpenOuting(me.email)) {
       alert('You\'re out for work right now. Tap I\'m Back on the 💼 Work side first.');
       return;
@@ -1097,7 +1189,7 @@ async function convertReminder(id) {
   try {
     var existing = await fetch(SURL + '/rest/v1/time_off_records?staff_email=eq.' + encodeURIComponent(me.email) + '&time_in=is.null&entry_type=neq.cancel_pending&limit=1',
       { headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY } }).then(function (r) { return r.json(); });
-    if (existing && existing.length) { alert('You already have an open Time Off. Time In on that one first.'); return; }
+    if (existing && existing.length) { alert(existing.some(function (x) { return x.fix_status === 'pending'; }) ? 'Your last Time Off is waiting for HR to fix its Time In. You can start a new one once HR has decided.' : 'You already have an open Time Off. Time In on that one first.'); return; }
     if (typeof woMyOpenOuting === 'function' && await woMyOpenOuting(me.email)) {
       alert('You\'re out for work right now. Tap I\'m Back on the 💼 Work side first.');
       return;

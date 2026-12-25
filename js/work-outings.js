@@ -836,8 +836,9 @@ async function woCancelPlanned(id) {
 // Is the signed-in person on personal Time Off right now?
 async function woHasOpenPersonal(email) {
   try {
-    var rows = await woReq('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&limit=1');
-    return !!(rows && rows.length);
+    var rows = await woReq('GET', 'time_off_records?staff_email=eq.' + encodeURIComponent(email) + '&time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&limit=3');
+    // One waiting for HR to fix its Time In doesn't count: they're back.
+    return (rows || []).some(function (r) { return r.fix_status !== 'pending'; });
   } catch (e) { return false; }
 }
 
