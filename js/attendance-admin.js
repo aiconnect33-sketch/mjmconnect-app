@@ -266,9 +266,12 @@
     // Personal Time Off and Out for Work from their own records
     personal.forEach(function (p) {
       var a = new Date(p.time_out), b = p.time_in ? new Date(p.time_in) : null;
+      var waiting = !b && p.fix_status === 'pending' && p.fix_time_in;
+      if (waiting) b = new Date(p.fix_time_in); // forgot I'm Back: the time they asked HR for
       var mn = b ? (p.duration_minutes != null ? p.duration_minutes : (b - a) / 60000) : null;
       var ch = mn != null ? charged(mn) : null;
-      r.personal.push({ a: a, b: b, text: span(a, b) + (mn != null ? ' · ' + dur(mn) + (ch != null && ch !== mn ? ' (' + Math.round(ch / 60) + 'h charged)' : '') : '') + (p.reason ? ' · ' + p.reason : '') + (p.entry_type === 'backfilled' ? ' · 📝 logged later' : '') });
+      r.personal.push({ a: a, b: b, text: span(a, b) + (mn != null ? ' · ' + dur(mn) + (ch != null && ch !== mn ? ' (' + Math.round(ch / 60) + 'h charged)' : '') : '') + (p.reason ? ' · ' + p.reason : '') + (p.entry_type === 'backfilled' ? ' · 📝 logged later' : '')
+        + (waiting ? ' · ⏳ Time In waiting for HR' : p.fix_status === 'approved' ? ' · ✓ Time In fixed by HR' : '') });
     });
     work.forEach(function (w) {
       var a = new Date(w.time_out), b = w.time_in ? new Date(w.time_in) : null;

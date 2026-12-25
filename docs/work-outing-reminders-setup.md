@@ -100,6 +100,19 @@ To switch it off later: `select cron.unschedule('work-outing-reminders');`
 3. Leave it: it starts by itself at the planned time. Don't tap I'm Back:
    within a minute of the Back by time you get *"Still out for work?"*.
 
+## Forgot to tap I'm Back (personal Time Off)
+
+Run `docs/timeoff-fix-request.sql` once, then redeploy this function with
+the code below (Edge Functions → `work-outing-reminders` → Code → paste →
+Deploy). It adds:
+
+- **1h 45m into a personal Time Off**, if they still haven't tapped I'm
+  Back: *"🚶 Still out? Bank. You've been out 1h 45m. Back already? Tap I'm
+  Back now. The 2-hour limit is in 15 min."* Sent once per trip.
+- **When HR decides** on an "Ask HR to fix my Time In" request (admin →
+  Time Off Report): *"✓ Time In fixed. HR set your Time In for "Bank" to
+  10:40 AM (2h charged)."* or *"Time In request not approved …"*.
+
 ## Event Day Off notifications
 
 Added after the timer above was already running. To switch them on:
@@ -170,6 +183,13 @@ either way).
 //      Follows the date if it's changed (day_reminded_for).
 //   Steps 4-7 run in their own try, so a problem there (e.g. that SQL not
 //   run yet) never stops the work-outing steps.
+// Personal Time Off (docs/timeoff-plan-ahead.sql): 8. "starts at" reminder,
+//   9. a planned trip starting by itself.
+// Forgot I'm Back (docs/timeoff-fix-request.sql), only to that staff member:
+//  10. "Still out?" -- 1h 45m into a personal trip nobody has tapped I'm Back
+//      on (still_out_notified_at), 15 minutes before the 2-hour limit.
+//  11. "Time In fixed" / "Time In request not approved" -- once, after HR
+//      decides on their request (fix_notified_at).
 // Every step is idempotent -- each row is claimed with a conditional PATCH
 // before sending -- so an extra or overlapping call never sends twice. That's
 // also why no secret is needed: calling it early or often only sends what is
@@ -190,6 +210,8 @@ const VAPID_PRIVATE_KEY = Deno.env.get('VAPID_PRIVATE_KEY') || '';
 const MY_OFFSET_MS = 8 * 60 * 60 * 1000; // Malaysia is UTC+8 all year
 const LATE_LIMIT_MS = 60 * 60 * 1000;    // don't send a "still out" reminder more than 1h late
 const HEADS_UP_MS = 10 * 60 * 1000;      // planned outing reminder: 10 minutes before it starts
+const STILL_OUT_MS = 105 * 60 * 1000;    // personal Time Off "Still out?": 1h 45m in
+const TRIP_CAP_MS = 120 * 60 * 1000;     // ...but not once the 2h limit has passed
 
 function corsHeaders() {
   return { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type' };
@@ -513,14 +535,54 @@ async function personalPlanSteps(now: Date, result: Record<string, number>) {
   }
 }
 
+// 10-11. Forgot to tap I'm Back on personal Time Off.
+type Trip = { id: number; staff_email: string; reason: string; time_out: string; time_in: string | null; fix_time_in: string | null; fix_status: string | null; duration_minutes: number | null };
+async function personalFixSteps(now: Date, result: Record<string, number>) {
+  // 10. 1h 45m in and still out: one reminder, 15 minutes before the limit.
+  const from = encodeURIComponent(new Date(now.getTime() - TRIP_CAP_MS).toISOString());
+  const to = encodeURIComponent(new Date(now.getTime() - STILL_OUT_MS).toISOString());
+  const out: Trip[] = await rest('GET', 'time_off_records?time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&fix_status=is.null&still_out_notified_at=is.null'
+    + '&time_out=gte.' + from + '&time_out=lte.' + to + '&select=id,staff_email,reason,time_out,time_in,fix_time_in,fix_status,duration_minutes') || [];
+  for (const r of out) {
+    const claimed = await rest('PATCH', 'time_off_records?id=eq.' + r.id + '&still_out_notified_at=is.null&time_in=is.null', { still_out_notified_at: now.toISOString() });
+    if (!claimed || !claimed.length) continue;
+    result.personalStillOut++;
+    result.sent += await pushTo(r.staff_email, {
+      title: '🚶 Still out? ' + short(r.reason, 40),
+      body: "You've been out 1h 45m. Back already? Tap I'm Back now. The 2-hour limit is in 15 min.",
+      url: './?open=timeoff', tag: 'to-still-' + r.id,
+    });
+  }
+  // 11. HR decided on a "fix my Time In" request (in the last day).
+  const since = encodeURIComponent(new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString());
+  const decided: Trip[] = await rest('GET', 'time_off_records?fix_status=in.(approved,rejected)&fix_notified_at=is.null&fix_reviewed_at=gte.' + since
+    + '&select=id,staff_email,reason,time_out,time_in,fix_time_in,fix_status,duration_minutes') || [];
+  for (const r of decided) {
+    const claimed = await rest('PATCH', 'time_off_records?id=eq.' + r.id + '&fix_notified_at=is.null', { fix_notified_at: now.toISOString() });
+    if (!claimed || !claimed.length) continue;
+    result.personalFixed++;
+    const ok = r.fix_status === 'approved' && r.time_in;
+    const hrs = Math.max(1, Math.ceil((r.duration_minutes || 0) / 60));
+    result.sent += await pushTo(r.staff_email, ok ? {
+      title: '✓ Time In fixed',
+      body: 'HR set your Time In for "' + short(r.reason, 40) + '" to ' + myClock(r.time_in!) + ' (' + hrs + 'h charged).',
+      url: './?open=timeoff', tag: 'to-fix-' + r.id,
+    } : {
+      title: 'Time In request not approved',
+      body: 'HR didn\'t approve the Time In you asked for "' + short(r.reason, 40) + '". Please open Time Off and request a cancellation.',
+      url: './?open=timeoff', tag: 'to-fix-' + r.id,
+    }, 24 * 60 * 60);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders() });
   const now = new Date();
   const nowIso = encodeURIComponent(now.toISOString());
   const lateIso = encodeURIComponent(new Date(now.getTime() - LATE_LIMIT_MS).toISOString());
   const open = 'time_in=is.null&entry_type=neq.voided';
-  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, sent: 0 };
-  let edoError = '', planError = '';
+  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, personalStillOut: 0, personalFixed: 0, sent: 0 };
+  let edoError = '', planError = '', fixError = '';
 
   try {
     // 1. Planned outings starting in the next 10 minutes. Only ones planned
@@ -572,7 +634,10 @@ Deno.serve(async (req) => {
     // 8-9. Personal Time Off planned ahead.
     try { await personalPlanSteps(now, result); } catch (e) { planError = String(e); }
 
-    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
+    // 10-11. Forgot I'm Back: "Still out?" and HR's decision.
+    try { await personalFixSteps(now, result); } catch (e) { fixError = String(e); }
+
+    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}), ...(fixError ? { fixError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: String(e), ...result }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   }

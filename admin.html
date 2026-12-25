@@ -6013,6 +6013,7 @@ html, body {
     tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:20px;">Loading…</td></tr>';
     try {
       torReportData = (await sbGet('time_off_records', torPeriodFilter() + 'order=time_out.desc&limit=5000')) || [];
+      await torLoadFixRequests();
       // Report has its own separately-loaded data, independent of whatever
       // the main Time Off tab has in timeoffNameMap -- resolve it here too
       // rather than assume that tab was already visited this session.
@@ -6061,17 +6062,113 @@ html, body {
     try { return !!localStorage.getItem('mjm_tor_reminder_dismissed_' + id); } catch (e) { return false; }
   }
 
+  // ── 🙋 Time In fix requests (staff forgot I'm Back; js/tab-timeoff.js) ──
+  // Loaded on their own, whatever period the report shows. Before
+  // docs/timeoff-fix-request.sql is run the columns don't exist and these
+  // simply come back empty.
+  var torFixReqs = [], torFixMonth = [];
+  async function torLoadFixRequests() {
+    try { var a = await sbGet('time_off_records', 'fix_status=eq.pending&time_in=is.null&order=fix_requested_at.asc&limit=200'); torFixReqs = Array.isArray(a) ? a : []; } catch (e) { torFixReqs = []; }
+    try {
+      var since = new Date(); since.setDate(1); since.setHours(0, 0, 0, 0);
+      var b = await sbGet('time_off_records', 'fix_requested_at=gte.' + encodeURIComponent(since.toISOString()) + '&select=id,staff_email,staff_name,fix_status,time_out&order=fix_requested_at.asc&limit=1000');
+      torFixMonth = Array.isArray(b) ? b : [];
+    } catch (e) { torFixMonth = []; }
+  }
+  function torClock(iso) { var d = new Date(iso), h = d.getHours(); return (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + ' ' + (h >= 12 ? 'PM' : 'AM'); }
+  function torFixHtml() {
+    if (!torFixReqs.length) return '';
+    return '<div style="background:#FFF8E6;border:1px solid #F0DBA3;border-radius:var(--r-lg);padding:14px 16px;margin-bottom:12px;">'
+      + '<div style="font-size:13px;font-weight:800;color:var(--amber-text);margin-bottom:10px;">🙋 Forgot to tap I’m Back — ' + torFixReqs.length + ' Time In request' + (torFixReqs.length === 1 ? '' : 's') + ' to check</div>'
+      + torFixReqs.map(function (r) {
+        var em = (r.staff_email || '').toLowerCase();
+        var mine = torFixMonth.filter(function (x) { return (x.staff_email || '').toLowerCase() === em; });
+        var nth = Math.max(1, mine.findIndex(function (x) { return x.id === r.id; }) + 1);
+        var earlier = mine.filter(function (x) { return x.id !== r.id && x.fix_status !== 'pending'; }).map(function (x) {
+          return new Date(x.time_out).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' }) + ' (' + (x.fix_status === 'approved' ? 'approved' : 'rejected') + ')';
+        });
+        var mins = timeoffMinutesBetween(r.time_out, r.fix_time_in);
+        var used = torReportData.filter(function (x) { return (x.staff_email || '').toLowerCase() === em && x.id !== r.id && new Date(x.time_out).getMonth() === new Date(r.time_out).getMonth(); })
+          .reduce(function (sum, x) { return sum + timeoffRecordChargedMinutes(x); }, 0);
+        var after = used + timeOffChargedMinutes(mins);
+        var hoursOut = timeoffMinutesBetween(r.time_out, r.fix_requested_at || Date.now());
+        var row = function (k, v) { return '<tr><td style="color:var(--text3);padding:2px 14px 2px 0;white-space:nowrap;vertical-align:top;">' + k + '</td><td style="padding:2px 0;">' + v + '</td></tr>'; };
+        return '<div style="background:var(--surface);border-radius:10px;padding:12px 14px;margin-bottom:8px;">'
+          + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><b style="font-size:13.5px;">' + escHtml(timeoffDisplayName(r)) + '</b>'
+          + '<span style="font-size:12px;color:var(--text3);">🚶 ' + escHtml(r.reason || '') + ' · ' + new Date(r.time_out).toLocaleDateString('en-MY', { weekday: 'short', day: 'numeric', month: 'short' }) + '</span>'
+          + (nth > 1 ? '<span style="margin-left:auto;background:#F8D7D7;color:#8A1C1C;font-size:11px;font-weight:800;border-radius:6px;padding:2px 8px;">' + nth + (nth === 2 ? 'nd' : nth === 3 ? 'rd' : 'th') + ' request this month</span>' : '<span style="margin-left:auto;font-size:11px;color:var(--text3);">1st request this month</span>') + '</div>'
+          + '<table style="margin-top:8px;font-size:12.5px;border-collapse:collapse;">'
+          + row('Time Out', '<b>' + torClock(r.time_out) + '</b> (tapped)')
+          + row('Says back at', '<b style="background:#FFF1C9;padding:1px 6px;border-radius:5px;">' + torClock(r.fix_time_in) + '</b> → ' + fmtTimeOffDuration(mins) + ' · <b>' + fmtTimeOffChargedHours(timeOffChargedMinutes(mins)) + ' charged</b>')
+          + row('Asked at', torClock(r.fix_requested_at || r.time_out) + ' (' + fmtTimeOffDuration(hoursOut) + ' after going out)')
+          + row('Why', '“' + escHtml(r.fix_reason || '') + '”')
+          + row('This month', 'Time Off ' + fmtTimeOffChargedHours(after) + ' of 4h if approved' + (after > 240 ? ' <b style="color:#A32D2D;">· over the 4h limit</b>' : '') + (earlier.length ? ' · earlier requests: ' + earlier.join(', ') : ''))
+          + '</table>'
+          + '<div id="tor-fix-other-' + r.id + '"></div>'
+          + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">'
+          + '<button style="font-size:12px;font-weight:700;color:#fff;background:var(--green);border:none;padding:7px 13px;border-radius:8px;cursor:pointer;font-family:inherit;" onclick="torFixApprove(' + r.id + ')">✓ Approve ' + torClock(r.fix_time_in) + '</button>'
+          + '<button style="font-size:12px;font-weight:700;color:var(--green);background:var(--surface);border:1.5px solid var(--green);padding:6px 12px;border-radius:8px;cursor:pointer;font-family:inherit;" onclick="torFixOther(' + r.id + ')">✏ Use another time</button>'
+          + '<button style="font-size:12px;font-weight:700;color:#A32D2D;background:var(--surface);border:1.5px solid #F0C4C4;padding:6px 12px;border-radius:8px;cursor:pointer;font-family:inherit;" onclick="torFixReject(' + r.id + ')">✕ Reject</button></div>'
+          + '<div style="font-size:11px;color:var(--text3);margin-top:6px;">Reject: the trip stays open and over the limit, so it goes the usual way (Request Cancellation, then Annual Leave).</div>'
+          + '</div>';
+      }).join('') + '</div>';
+  }
+  function torFixOther(id) {
+    var box = document.getElementById('tor-fix-other-' + id), r = torFixReqs.find(function (x) { return x.id === id; });
+    if (!box || !r) return;
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    var d = new Date(r.fix_time_in);
+    box.innerHTML = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg);">'
+      + '<span style="font-size:12px;color:var(--text3);">Came back at</span><input type="time" id="tor-fix-time-' + id + '" value="' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + '" style="padding:6px 8px;border:1.5px solid var(--green);border-radius:8px;font:inherit;font-weight:700;">'
+      + '<button style="font-size:12px;font-weight:700;color:#fff;background:var(--green);border:none;padding:7px 12px;border-radius:8px;cursor:pointer;font-family:inherit;" onclick="torFixApprove(' + id + ', true)">Save this time</button></div>';
+  }
+  async function torFixApprove(id, other) {
+    var r = torFixReqs.find(function (x) { return x.id === id; });
+    if (!r) return;
+    var tin = new Date(r.fix_time_in);
+    if (other) {
+      var v = (document.getElementById('tor-fix-time-' + id) || {}).value;
+      if (!v) { alert('Please choose a time.'); return; }
+      tin = new Date(r.time_out); tin.setHours(parseInt(v.slice(0, 2), 10), parseInt(v.slice(3, 5), 10), 0, 0);
+      if (tin <= new Date(r.time_out)) { alert('That’s before they went out (' + torClock(r.time_out) + ').'); return; }
+      if (tin.getTime() > Date.now()) { alert('That time hasn’t come yet.'); return; }
+    }
+    var mins = timeoffMinutesBetween(r.time_out, tin);
+    if (!confirm('Set ' + timeoffDisplayName(r) + '’s Time In to ' + torClock(tin.toISOString()) + '?\n\n' + fmtTimeOffDuration(mins) + ' out · ' + fmtTimeOffChargedHours(timeOffChargedMinutes(mins)) + ' charged. It will show as “Time In fixed by HR”.')) return;
+    var me = JSON.parse(localStorage.getItem('mjm_user') || '{}');
+    var patch = { time_in: tin.toISOString(), duration_minutes: mins, fix_status: 'approved', fix_reviewed_by: me.name || me.full_name || me.email || 'HR', fix_reviewed_at: new Date().toISOString() };
+    try {
+      var done = await sbFetch('PATCH', '/rest/v1/time_off_records?id=eq.' + id + '&fix_status=eq.pending&time_in=is.null', patch);
+      if (!done || !done.length) { alert('This request was already handled.'); loadTimeOffReport(); return; }
+      var record = Object.assign({}, r, patch);
+      var monthStart = localDateStr(new Date(r.time_out)).slice(0, 8) + '01';
+      adminTimeOffMonthlyMinutes(record.staff_email, monthStart).then(function (m) { adminSyncTimeOffToSheet('create', record, m); });
+    } catch (e) { alert('Could not save. Please try again.'); }
+    loadTimeOffReport();
+  }
+  async function torFixReject(id) {
+    var r = torFixReqs.find(function (x) { return x.id === id; });
+    if (!r) return;
+    if (!confirm('Reject ' + timeoffDisplayName(r) + '’s request for Time In ' + torClock(r.fix_time_in) + '?\n\nThe trip stays open and over the limit, so they’ll need to request a cancellation and apply Annual Leave.')) return;
+    var me = JSON.parse(localStorage.getItem('mjm_user') || '{}');
+    try { await sbFetch('PATCH', '/rest/v1/time_off_records?id=eq.' + id + '&fix_status=eq.pending', { fix_status: 'rejected', fix_reviewed_by: me.name || me.full_name || me.email || 'HR', fix_reviewed_at: new Date().toISOString() }); }
+    catch (e) { alert('Could not save. Please try again.'); }
+    loadTimeOffReport();
+  }
+
   function renderTimeOffReportBanners() {
     var pending = torReportData.filter(function (r) { return r.entry_type === 'cancel_pending'; });
     var reminders = torReportData.filter(function (r) { return r.entry_type === 'voided' && r.cancel_requested_at && !torReminderDismissed(r.id); });
 
     var approvalEl = document.getElementById('tor-approval-banner');
     if (approvalEl) {
-      if (!pending.length) {
+      if (!pending.length && !torFixReqs.length) {
         approvalEl.style.display = 'none'; approvalEl.innerHTML = '';
+      } else if (!pending.length) {
+        approvalEl.style.display = 'block'; approvalEl.innerHTML = torFixHtml();
       } else {
         approvalEl.style.display = 'block';
-        approvalEl.innerHTML = '<div style="background:var(--amber-bg);border:1px solid #F0DBA3;border-radius:var(--r-lg);padding:14px 16px;margin-bottom:12px;">'
+        approvalEl.innerHTML = torFixHtml() + '<div style="background:var(--amber-bg);border:1px solid #F0DBA3;border-radius:var(--r-lg);padding:14px 16px;margin-bottom:12px;">'
           + '<div style="font-size:13px;font-weight:800;color:var(--amber-text);margin-bottom:10px;">⚠️ Needs Your Approval — ' + pending.length + ' cancellation request' + (pending.length === 1 ? '' : 's') + '</div>'
           + pending.map(function (r) {
             var when = fcDateTime(r.time_out).split(', ')[0];
@@ -6192,7 +6289,9 @@ html, body {
         + '<td>' + outParts[0] + '</td>'
         + '<td>' + escHtml(timeoffDisplayName(r)) + '</td>'
         + '<td>' + outParts[1] + '</td>'
-        + '<td>' + (inParts ? inParts[1] : '<span style="color:var(--text3);">—</span>') + '</td>'
+        + '<td>' + (inParts ? inParts[1] : r.fix_status === 'pending' && r.fix_time_in ? '<span style="color:var(--amber-text);font-weight:700;">⏳ asked ' + torClock(r.fix_time_in) + '</span>' : '<span style="color:var(--text3);">—</span>')
+          + (r.fix_status === 'approved' ? '<div style="margin-top:3px;"><span title="' + escHtml('Staff asked for ' + (r.fix_time_in ? torClock(r.fix_time_in) : '?') + (r.fix_reason ? ' · “' + r.fix_reason + '”' : '') + ' · approved by ' + (r.fix_reviewed_by || 'HR') + (r.fix_reviewed_at ? ' on ' + fcDateTime(r.fix_reviewed_at) : '')) + '" style="background:#E8F2FC;color:#1F63B0;font-size:10.5px;font-weight:800;border-radius:6px;padding:1px 6px;">✓ Fixed by HR</span></div>' : '')
+          + (r.fix_status === 'rejected' ? '<div style="margin-top:3px;"><span title="' + escHtml('Staff asked for ' + (r.fix_time_in ? torClock(r.fix_time_in) : '?') + ' · rejected by ' + (r.fix_reviewed_by || 'HR')) + '" style="background:#F8D7D7;color:#8A1C1C;font-size:10.5px;font-weight:800;border-radius:6px;padding:1px 6px;">Fix rejected</span></div>' : '') + '</td>'
         + '<td>' + (r.duration_minutes != null ? fmtTimeOffDuration(r.duration_minutes) : '<span style="color:var(--text3);">—</span>') + '</td>'
         + '<td style="font-weight:700;">' + (torTripCounts(r) ? fmtTimeOffChargedHours(timeoffRecordChargedMinutes(r)) : '<span style="color:var(--text3);font-weight:400;">—</span>') + '</td>'
         + '<td>' + escHtml(r.reason || '') + (typeof tiRemarkLineHtml === 'function' ? tiRemarkLineHtml(r) : '') + '</td>'
@@ -6227,13 +6326,14 @@ html, body {
   function downloadTimeOffReportCsv() {
     if (torView === 'staff') { downloadTimeOffStaffCsv(); return; }
     var rows = torVisibleRows().slice().sort(function (a, b) { return new Date(a.time_out) - new Date(b.time_out); });
-    var lines = [['Date', 'Staff Name', 'Time Out', 'Time In', 'Duration (min)', 'Charged (h)', 'Reason', 'Status', 'Remark at Time In'].join(',')];
+    var lines = [['Date', 'Staff Name', 'Time Out', 'Time In', 'Duration (min)', 'Charged (h)', 'Reason', 'Status', 'Remark at Time In', 'Time In fix'].join(',')];
     rows.forEach(function (r) {
       lines.push([
         fcDateTime(r.time_out).split(',')[0], timeoffDisplayName(r), fcDateTime(r.time_out),
         r.time_in ? fcDateTime(r.time_in) : '', r.duration_minutes != null ? r.duration_minutes : '',
         torTripCounts(r) ? timeoffRecordChargedMinutes(r) / 60 : 0,
-        r.reason, torStatus(r), r.time_in_remark || ''
+        r.reason, torStatus(r), r.time_in_remark || '',
+        r.fix_status ? (r.fix_status === 'approved' ? 'Fixed by HR' : r.fix_status === 'rejected' ? 'Rejected' : 'Waiting for HR') + (r.fix_time_in ? ' (asked ' + torClock(r.fix_time_in) + (r.fix_reason ? ': ' + r.fix_reason : '') + ')' : '') : ''
       ].map(torCsvEscape).join(','));
     });
     var groups = torStaffMonthGroups(rows);
@@ -7575,6 +7675,8 @@ html, body {
     // same minute it was opened -- a truthy check here was silently charging
     // those as 0 instead of the 1h minimum.
     if (r.duration_minutes != null) return timeOffChargedMinutes(r.duration_minutes);
+    // Waiting for HR to fix the Time In: count the time they asked for.
+    if (!r.time_in && r.fix_status === 'pending' && r.fix_time_in) return timeOffChargedMinutes(timeoffMinutesBetween(r.time_out, r.fix_time_in));
     if (!r.time_in) return timeOffChargedMinutes(timeoffMinutesBetween(r.time_out, Date.now()));
     return 0;
   }
