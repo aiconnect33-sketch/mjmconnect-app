@@ -100,6 +100,15 @@ To switch it off later: `select cron.unschedule('work-outing-reminders');`
 3. Leave it: it starts by itself at the planned time. Don't tap I'm Back:
    within a minute of the Back by time you get *"Still out for work?"*.
 
+## Birthday notification
+
+Run `docs/staff-directory-birthday.sql` once, then redeploy this function
+with the code below. From **6:00 AM** Malaysia time on a staff member's
+birthday (as HR entered it in admin → Staff Details), they get *"🎂 Happy
+Birthday, Caren Yii! Wishing you a wonderful day ahead."* Sent once, and
+not at all if they've already opened the app that day (they've had the
+gift box).
+
 ## Forgot to tap I'm Back (personal Time Off)
 
 Run `docs/timeoff-fix-request.sql` once, then redeploy this function with
@@ -190,6 +199,11 @@ either way).
 //      on (still_out_notified_at), 15 minutes before the 2-hour limit.
 //  11. "Time In fixed" / "Time In request not approved" -- once, after HR
 //      decides on their request (fix_notified_at).
+// Birthday (docs/staff-directory-birthday.sql), only to that staff member:
+//  12. "🎂 Happy Birthday, Caren!" -- from 6:00 AM Malaysia time on their
+//      birthday (29 Feb: 28 Feb in other years), once (birthday_pushed_on).
+//      Not sent if they've already opened the app and seen the gift box
+//      that day (birthday_wished_on).
 // Every step is idempotent -- each row is claimed with a conditional PATCH
 // before sending -- so an extra or overlapping call never sends twice. That's
 // also why no secret is needed: calling it early or often only sends what is
@@ -575,14 +589,37 @@ async function personalFixSteps(now: Date, result: Record<string, number>) {
   }
 }
 
+// 12. Birthday notification, from 6:00 AM Malaysia time.
+async function birthdayStep(now: Date, result: Record<string, number>) {
+  const local = new Date(now.getTime() + MY_OFFSET_MS);
+  if (local.getUTCHours() < 6) return;
+  const today = myToday(now), m = local.getUTCMonth() + 1, d = local.getUTCDate();
+  const y = local.getUTCFullYear(), leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const days = (m === 2 && d === 28 && !leap) ? '(28,29)' : '(' + d + ')';
+  const notYet = '&or=(birthday_pushed_on.is.null,birthday_pushed_on.neq.' + today + ')';
+  const people: { email: string; full_name: string | null; birthday_wished_on: string | null }[] = await rest('GET',
+    'profiles?role=neq.pending&birth_month=eq.' + m + '&birth_day=in.' + days + notYet + '&select=email,full_name,birthday_wished_on') || [];
+  for (const p of people) {
+    const claimed = await rest('PATCH', 'profiles?email=eq.' + encodeURIComponent(p.email) + notYet, { birthday_pushed_on: today });
+    if (!claimed || !claimed.length) continue;
+    if (p.birthday_wished_on === today) continue; // already saw the gift box in the app
+    result.birthdays++;
+    result.sent += await pushTo(p.email, {
+      title: '🎂 Happy Birthday, ' + short(p.full_name || 'there', 40) + '!',
+      body: 'Wishing you a wonderful day ahead.',
+      url: './', tag: 'bday-' + today,
+    }, 18 * 60 * 60);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders() });
   const now = new Date();
   const nowIso = encodeURIComponent(now.toISOString());
   const lateIso = encodeURIComponent(new Date(now.getTime() - LATE_LIMIT_MS).toISOString());
   const open = 'time_in=is.null&entry_type=neq.voided';
-  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, personalStillOut: 0, personalFixed: 0, sent: 0 };
-  let edoError = '', planError = '', fixError = '';
+  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, personalStillOut: 0, personalFixed: 0, birthdays: 0, sent: 0 };
+  let edoError = '', planError = '', fixError = '', bdayError = '';
 
   try {
     // 1. Planned outings starting in the next 10 minutes. Only ones planned
@@ -637,7 +674,10 @@ Deno.serve(async (req) => {
     // 10-11. Forgot I'm Back: "Still out?" and HR's decision.
     try { await personalFixSteps(now, result); } catch (e) { fixError = String(e); }
 
-    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}), ...(fixError ? { fixError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
+    // 12. Birthday notification.
+    try { await birthdayStep(now, result); } catch (e) { bdayError = String(e); }
+
+    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}), ...(fixError ? { fixError } : {}), ...(bdayError ? { bdayError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: String(e), ...result }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   }
