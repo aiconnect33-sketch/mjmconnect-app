@@ -92,19 +92,25 @@ function timeoffRecordChargedMinutes(r) {
 }
 
 // ── Forgot to tap I'm Back: ask HR to fix the Time In ──
-// Offered only once I'm Back is locked (over the 2h trip limit or the 4h
+// Offered (a green box) only once I'm Back is locked (over the 2h trip limit or the 4h
 // month limit). Staff can't change the time themselves: they send the time
 // they came back and why, and HR approves, uses another time or rejects it
 // in admin → Time Off Report (docs/timeoff-fix-request.sql). One request per
 // trip; a rejected one goes the usual Request Cancellation way.
 function tfFixPending(r) { return !!(r && r.fix_status === 'pending' && r.fix_time_in && !r.time_in); }
-function tfFixLinkHtml(r) {
-  if (r.fix_status === 'rejected') {
-    return '<div style="font-size:12px;color:var(--red-text);margin-top:10px;text-align:center;">HR didn’t approve the Time In you asked for'
-      + (r.fix_time_in ? ' (' + formatClock(new Date(r.fix_time_in)) + ')' : '') + '. Please request a cancellation.</div>';
-  }
-  return '<div style="font-size:12px;color:var(--text-secondary);margin-top:10px;text-align:center;">Came back earlier and forgot to tap? '
-    + '<a style="color:var(--text-secondary);text-decoration:underline;font-weight:600;cursor:pointer;" onclick="tfShowFixSheet(' + r.id + ')">Ask HR to check</a></div>';
+// Green box between the locked banner and the red Request Cancellation box.
+// After a rejection: no box, just a note in the red box (tfFixRejectedHtml).
+function tfFixBoxHtml(r) {
+  if (r.fix_status === 'rejected') return '';
+  return '<div style="background:var(--surface,#fff);border:1.5px solid var(--green-dark);border-radius:var(--radius-lg,14px);padding:12px 14px;margin:10px 0;">'
+    + '<div style="font-weight:800;font-size:14px;color:var(--green-dark);">Back earlier but forgot to tap?</div>'
+    + '<div style="font-size:12.5px;color:var(--text-secondary);margin:4px 0 10px;line-height:1.45;">Tell HR what time you came back. HR checks it and fixes your Time In. Nothing changes until HR approves.</div>'
+    + '<button class="book-btn-primary" style="background:var(--green-dark);margin-bottom:0;" onclick="tfShowFixSheet(' + r.id + ')">🙋 Ask HR to fix my Time In</button></div>';
+}
+function tfFixRejectedHtml(r) {
+  if (r.fix_status !== 'rejected') return '';
+  return '<div style="font-size:12px;color:var(--red-text);margin-top:10px;text-align:center;">HR didn’t approve the Time In you asked for'
+    + (r.fix_time_in ? ' (' + formatClock(new Date(r.fix_time_in)) + ')' : '') + '. Please request a cancellation.</div>';
 }
 function tfWaitingHtml(r) {
   var out = new Date(r.time_out), tin = new Date(r.fix_time_in);
@@ -644,10 +650,11 @@ function renderTimeOffStatus(openRecord, monthlyMinutes) {
         + '<div class="to-time-line">Out since ' + formatClock(out) + ' · ' + elapsedLabel + ' so far</div>'
         + '<button class="book-btn-primary" style="margin-bottom:0;" disabled>✓ I\'m Back — Time In</button>'
         + '</div>'
+        + tfFixBoxHtml(openRecord)
         + '<div class="to-warn red">'
-        + '<b>⚠ ' + warnTitle + '</b>' + warnBody
+        + '<b>⚠ ' + (tripOverCap && openRecord.fix_status !== 'rejected' ? 'Really out more than 2 hours?' : warnTitle) + '</b>' + warnBody
         + '<button style="width:100%;margin-top:10px;background:var(--red-text);color:#fff;border:none;border-radius:var(--radius-sm);padding:9px;font-size:11.5px;font-weight:700;" onclick="requestCancelTimeOff(' + openRecord.id + ')">↩ Request Cancellation</button>'
-        + tfFixLinkHtml(openRecord)
+        + tfFixRejectedHtml(openRecord)
         + '</div>';
     } else {
       var charged = chargedMinutes(elapsedMin);
