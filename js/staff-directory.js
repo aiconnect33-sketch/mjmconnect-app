@@ -33,22 +33,24 @@ function sdList() {
   if (!box || !SD.rows) return;
   var q = SD.q.trim().toLowerCase(), now = new Date();
   var list = SD.rows.filter(function (r) { return !q || ((r.full_name || '') + ' ' + (r.email || '') + ' ' + (r.ext || '')).toLowerCase().indexOf(q) !== -1; });
-  var html = '<div class="sd-count">' + list.length + ' staff</div>', last = '';
+  var html = '<div class="sd-count">' + list.length + ' staff</div><div class="sd-grid">', last = '';
   list.forEach(function (r) {
     var name = r.full_name || r.email, letter = name[0].toUpperCase(), t = sdTint(r.email);
     if (!q && letter !== last) { last = letter; html += '<div class="sd-letter">' + escHtml(letter) + '</div>'; }
-    var bd = '';
+    var bd = '', meta = [];
     if (!r.hide_birthday && r.birth_day && r.birth_month) {
       bd = typeof bdayIsOn === 'function' && bdayIsOn(r.birth_day, r.birth_month, now)
         ? '<span class="sd-today">🎂 Birthday today</span>'
         : '🎂 ' + r.birth_day + ' ' + BDAY_MONTHS[r.birth_month - 1];
     }
+    if (r.ext) meta.push('<span class="sd-ext"><i class="ti ti-phone"></i> Ext ' + escHtml(r.ext) + '</span>');
+    if (bd) meta.push(bd);
     html += '<div class="sd-row"><div class="sd-av" style="background:' + t[0] + ';color:' + t[1] + ';">' + escHtml(sdInitials(name)) + '</div>'
-      + '<div class="sd-info"><div class="sd-nm">' + escHtml(name) + '</div><div class="sd-em">' + escHtml(r.email) + '</div>' + (bd ? '<div class="sd-bd">' + bd + '</div>' : '') + '</div>'
+      + '<div class="sd-info"><div class="sd-nm">' + escHtml(name) + '</div><div class="sd-em">' + escHtml(r.email) + '</div>' + (meta.length ? '<div class="sd-bd">' + meta.join('<span class="sd-dot">·</span>') + '</div>' : '') + '</div>'
       + '<div class="sd-act">'
-      + (r.ext ? '<div class="sd-btn sd-ext" title="Dial from your desk phone"><i class="ti ti-phone"></i>Ext ' + escHtml(r.ext) + '</div>' : '')
       + '<a class="sd-btn sd-mail" href="mailto:' + encodeURIComponent(r.email).replace(/%40/g, '@') + '"><i class="ti ti-mail"></i>Email</a></div></div>';
   });
+  html += '</div>';
   if (!list.length) html += '<div class="card"><div style="font-size:12.5px;color:var(--text-secondary);text-align:center;padding:10px 0;">No one matches “' + escHtml(SD.q) + '”.</div></div>';
   box.innerHTML = html;
 }
