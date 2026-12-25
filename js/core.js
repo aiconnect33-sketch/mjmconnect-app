@@ -117,7 +117,7 @@ tick(); setInterval(tick, 10000);
 // already covers that case.
 var SCREENS_WITH_BACK = {
   announce: 1, leave: 1, event: 1, duty: 1, estatetrip: 1, timeoff: 1,
-  book: 1, faulty: 1, menu: 1
+  book: 1, faulty: 1, menu: 1, staffdir: 1
 };
 var currentScreenName = 'home';
 var screenHistory = [];
@@ -391,6 +391,7 @@ function restoreLastTab() {
   }
   if (name === 'faulty' && typeof initFaultyTab === 'function') initFaultyTab();
   if (name === 'myatt' && typeof attMyLoad === 'function') attMyLoad();
+  if (name === 'staffdir' && typeof sdLoad === 'function') sdLoad();
 }
 
 // ── Auth / Profile ──
