@@ -4,8 +4,7 @@
 // docs/staff-directory-birthday.sql). Birthdays HR has hidden aren't shown.
 // Staff can't change anything here. An extension can only be dialled from
 // an office desk phone, so it's just shown. Email opens the phone's mail
-// app; on a laptop (where there's often no mail program set up) it offers
-// Gmail, Outlook, the mail program or copying the address.
+// app, or Gmail in a new tab on a laptop.
 
 var SD = { rows: null, q: '' };
 var SD_TINTS = [['#E3F2EC', '#0F6E5C'], ['#FCEFD9', '#8A5A0B'], ['#E6EEFB', '#1F63B0'], ['#F6E3EF', '#8A1C5C'], ['#EDE7FB', '#5B3CB0']];
@@ -35,10 +34,6 @@ var SD_CSS = ''
   + '.sd-chip{font-size:12px;font-weight:700;padding:7px 12px;border-radius:20px;background:var(--surface);border:1px solid var(--border);color:var(--text2,var(--text-secondary));cursor:pointer;font-family:inherit}'
   + '.sd-chip.on{background:var(--green-dark,var(--green));border-color:var(--green-dark,var(--green));color:#fff}'
   + '.sd-chip.warn{color:#A32D2D;border-color:#F0C4C4}'
-  + '.sd-menu{position:fixed;z-index:10000;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.18);padding:6px;min-width:220px}'
-  + '.sd-menu a,.sd-menu button{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;padding:10px 12px;border:none;background:none;border-radius:8px;font:inherit;font-size:13px;font-weight:600;color:var(--text-primary,var(--text));text-decoration:none;cursor:pointer;text-align:left}'
-  + '.sd-menu a:hover,.sd-menu button:hover{background:var(--bg)}'
-  + '.sd-menu .sd-menu-to{font-size:11px;color:var(--text-secondary,var(--text3));padding:6px 12px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}'
   + '@media (min-width:960px){.sd-search,.sd-count,.sd-chips{max-width:1100px}.sd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));column-gap:10px;max-width:1100px}.sd-grid .sd-letter{display:none}.sd-count{margin-bottom:8px}}';
 (function () { var st = document.createElement('style'); st.id = 'sd-css'; st.textContent = SD_CSS; document.head.appendChild(st); })();
 
@@ -67,36 +62,18 @@ function sdCardHtml(r, i, opts) {
     + '</div></div>';
 }
 
-// Laptop: a small menu instead of handing the address to a mail program
-// that often isn't set up. Phone: the normal mailto (opens the mail app).
-function sdCloseMenu() { var m = document.getElementById('sd-menu'); if (m) m.remove(); }
+// Laptop: open a Gmail "New message" in a new tab with To filled in (staff
+// use Gmail in the browser; handing the address to the computer's mail
+// program often does nothing, or opens Apple Mail / Outlook asking to set
+// up an account). Phone: the normal mailto, which opens the phone's mail
+// app (Gmail on Android; on iPhone, whichever is set as the default).
+function sdGmailUrl(to) { return 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(to); }
 function sdMail(ev, a) {
   var wide = window.matchMedia && window.matchMedia('(min-width: 960px) and (pointer: fine)').matches;
   if (!wide) return true;
-  ev.preventDefault(); ev.stopPropagation();
-  sdCloseMenu();
-  var to = a.getAttribute('data-to'), enc = encodeURIComponent(to);
-  var m = document.createElement('div'); m.id = 'sd-menu'; m.className = 'sd-menu';
-  m.innerHTML = '<div class="sd-menu-to">To ' + sdEsc(to) + '</div>'
-    + '<a href="https://mail.google.com/mail/?view=cm&fs=1&to=' + enc + '" target="_blank" rel="noopener" onclick="sdCloseMenu()"><i class="ti ti-brand-gmail"></i>Open in Gmail</a>'
-    + '<a href="https://outlook.office.com/mail/deeplink/compose?to=' + enc + '" target="_blank" rel="noopener" onclick="sdCloseMenu()"><i class="ti ti-brand-windows"></i>Open in Outlook</a>'
-    + '<a href="mailto:' + sdEsc(to) + '" onclick="sdCloseMenu()"><i class="ti ti-mail"></i>Open email program</a>'
-    + '<button type="button" onclick="sdCopyEmail(this,\'' + sdEsc(to.replace(/['\\]/g, '')) + '\')"><i class="ti ti-copy"></i>Copy email address</button>';
-  document.body.appendChild(m);
-  var r = a.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
-  m.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
-  m.style.top = (r.bottom + 6 + h > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + 'px';
-  setTimeout(function () { document.addEventListener('click', function off(e) { if (!m.contains(e.target)) { sdCloseMenu(); document.removeEventListener('click', off, true); } }, true); }, 0);
+  ev.preventDefault();
+  window.open(sdGmailUrl(a.getAttribute('data-to')), '_blank', 'noopener');
   return false;
-}
-function sdCopyEmail(btn, v) {
-  var done = function () { btn.innerHTML = '<i class="ti ti-check"></i>Copied'; setTimeout(sdCloseMenu, 900); };
-  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(done, function () { sdCopyOld(v); done(); });
-  else { sdCopyOld(v); done(); }
-}
-function sdCopyOld(v) {
-  var t = document.createElement('textarea'); t.value = v; t.style.position = 'fixed'; t.style.opacity = '0';
-  document.body.appendChild(t); t.select(); try { document.execCommand('copy'); } catch (e) {} t.remove();
 }
 
 // ── Staff app screen ──
