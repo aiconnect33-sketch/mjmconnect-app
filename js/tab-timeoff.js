@@ -711,6 +711,9 @@ function renderTimeOffOverview(records) {
   var avColors = ['av-green', 'av-amber', 'av-coral', 'av-blue', 'av-purple', 'av-red'];
   var byStaff = {};
   records.forEach(function (r) {
+    // Cancelled (or waiting for the cancel to be approved) doesn't count:
+    // someone whose only time off was cancelled isn't listed.
+    if (r.entry_type === 'voided' || r.entry_type === 'cancel_pending') return;
     // Grouped by email (falling back to name only if email is ever
     // missing), so a staff member who renamed themselves mid-month still
     // shows as one row, not two.

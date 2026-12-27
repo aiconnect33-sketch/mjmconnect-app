@@ -7935,8 +7935,12 @@ html, body {
       // Grouped by email (falling back to name only if email is ever
       // missing), so a staff member who renamed themselves mid-month still
       // shows as one row, not two.
+      // Cancelled time off (and ones waiting for HR to approve the cancel)
+      // doesn't count -- someone whose only time off was cancelled isn't
+      // listed at all, rather than showing as "0h · 1 time-off".
       var byStaff = {};
       data.forEach(function (r) {
+        if (r.entry_type === 'voided' || r.entry_type === 'cancel_pending') return;
         var key = (r.staff_email || '').toLowerCase() || r.staff_name;
         if (!byStaff[key]) byStaff[key] = { name: timeoffDisplayName(r), minutes: 0, count: 0 };
         byStaff[key].count++;
@@ -7945,7 +7949,9 @@ html, body {
       var staffList = Object.keys(byStaff).map(function (key) { return { name: byStaff[key].name, minutes: byStaff[key].minutes, count: byStaff[key].count }; });
       staffList.sort(function (a, b) { return b.minutes - a.minutes; });
 
-      if (overviewEl) {
+      if (overviewEl && !staffList.length) {
+        overviewEl.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--text3);text-align:center;padding:14px 0;">No Time Off counted this month.</div></div>';
+      } else if (overviewEl) {
         overviewEl.innerHTML = '<div class="card">' + staffList.map(function (s) {
           var ini = s.name.split(' ').filter(Boolean).slice(0, 2).map(function (p) { return p[0].toUpperCase(); }).join('');
           var status = s.minutes >= 240 ? { label: 'Over', cls: 'b-red' } : s.minutes >= 180 ? { label: 'Near limit', cls: 'b-amber' } : { label: 'Within', cls: 'b-green' };
