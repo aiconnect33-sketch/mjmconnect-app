@@ -377,7 +377,10 @@
     if (s) {
       var inE = last(['clock_in']), pend = inE && inE.status === 'pending';
       var html = '';
-      if (ATT.state === 'not_in') html = soft('att-g-in', '▶', 'Clock In', clock(new Date()));
+      // Out (Time Off or work) without having clocked in: still I'm Back.
+      var oNi = ATT.state === 'not_in' && (ATT.openWork || ATT.openPersonal);
+      if (oNi) html = soft('att-g-back', '↩', 'I’m Back', 'Out ' + dur((Date.now() - new Date(oNi.time_out).getTime()) / 60000));
+      else if (ATT.state === 'not_in') html = soft('att-g-in', '▶', 'Clock In', clock(new Date()));
       else if (ATT.state === 'in') html = soft('att-g-out', '■', 'Clock Out', pend ? 'Pending' : 'In ' + shortClock(inE.at));
       else if (ATT.state === 'out') { var o = ATT.openWork || ATT.openPersonal; html = soft('att-g-back', '↩', 'I’m Back', 'Out ' + dur((Date.now() - new Date(o.time_out).getTime()) / 60000)); }
       else if (ATT.state === 'lunch') html = lunchRing();
@@ -580,6 +583,7 @@
   // ── the tap ──
   window.attTap = function () {
     if (ATT.busy) return;
+    if (ATT.state === 'not_in' && (ATT.openWork || ATT.openPersonal) && typeof soImBack === 'function') return soImBack(); // js/still-out.js
     if (ATT.state === 'not_in') return needOffice('clock_in', 'Clock In');
     if (ATT.state === 'in') return goingOutSheet();
     if (ATT.state === 'out') return whatNowSheet();
