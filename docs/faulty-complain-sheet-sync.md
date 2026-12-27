@@ -183,6 +183,9 @@ function sendFaultyNotifyEmail(body, photoLink) {
     + '</div>';
 
   MailApp.sendEmail({
+    // Shown as the sender's name in the inbox instead of the bare Gmail
+    // address (the address itself is still the script owner's account).
+    name: 'MJMConnect',
     to: body.notifyEmails.join(','),
     subject: subject,
     body: textLines.join('\n'),
