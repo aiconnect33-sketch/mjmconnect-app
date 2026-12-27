@@ -1,8 +1,9 @@
 // ── 🎂 Birthday wish (staff app + admin page) ──
 // On the person's birthday (profiles.birth_day / birth_month, set by HR in
 // admin -> Staff Directory; docs/staff-directory-birthday.sql):
-//  - the first time they open the app that day: a gift box drops in, shakes
-//    and opens with party poppers, and the wish rises out ("Thank you! 💚"
+//  - the first time they open the app that day (with the app left open:
+//    within 5 minutes of midnight, or of HR setting the date): a gift box
+//    drops in, shakes and opens with party poppers, and the wish rises out ("Thank you! 💚"
 //    closes it). Shown once: birthday_wished_on is saved, so a second phone
 //    or signing in again doesn't repeat it, and it tells the 6 AM
 //    notification not to send. Phones set to reduce motion skip the
@@ -138,32 +139,65 @@ function bdayPaintHome(name) {
   }
 }
 
-var bdayCheckedFor = '';
+// Undo the Home greeting/card once the birthday is over (app left open
+// past midnight) or HR changed the date.
+var bdayOrig = null;
+function bdayUnpaint() {
+  var card = document.getElementById('bd-home-card');
+  if (card) card.remove();
+  if (!bdayOrig) return;
+  var hi = document.getElementById('greet-date-text'), wave = document.querySelector('.wave-emoji'), sub = document.querySelector('.greet-sub');
+  if (hi) hi.textContent = new Date().toLocaleDateString('en-MY', { weekday: 'long', day: 'numeric', month: 'short' });
+  if (wave) wave.textContent = bdayOrig.wave;
+  if (sub) sub.textContent = bdayOrig.sub;
+  bdayOrig = null;
+}
+
+// Checks on open, on coming back to the app, and every 5 minutes while it
+// stays open, so a computer that keeps MJMConnect on screen all day still
+// gets the wish (also after midnight, or when HR sets the date that day).
+// The gift box waits while the app is in the background or someone is
+// typing, and shows once per day.
+var bdayDoneFor = '', bdayBusy = false;
 async function bdayCheck() {
   var u; try { u = JSON.parse(localStorage.getItem('mjm_user') || 'null'); } catch (e) { u = null; }
   if (!u || !u.email || u.role === 'pending' || typeof SURL === 'undefined') return;
   var now = new Date(), today = bdayYmd(now);
-  if (bdayCheckedFor === today) return;
-  bdayCheckedFor = today;
+  if (bdayDoneFor === today || bdayBusy) return;
+  bdayBusy = true;
+  try { await bdayRun(u, now, today); } finally { bdayBusy = false; }
+}
+async function bdayRun(u, now, today) {
   var row;
   try {
     var res = await fetch(SURL + '/rest/v1/profiles?email=eq.' + encodeURIComponent(u.email) + '&select=full_name,birth_day,birth_month,birthday_wished_on',
       { headers: { apikey: SKEY, Authorization: 'Bearer ' + SKEY } });
     if (!res.ok) return; // SQL not run yet
     row = (await res.json())[0];
-  } catch (e) { bdayCheckedFor = ''; return; }
-  if (!row || !bdayIsOn(row.birth_day, row.birth_month, now)) return;
+  } catch (e) { return; }
+  if (!row || !bdayIsOn(row.birth_day, row.birth_month, now)) { bdayUnpaint(); return; }
   var name = row.full_name || u.name || '';
+  if (!bdayOrig) {
+    var wave = document.querySelector('.wave-emoji'), sub = document.querySelector('.greet-sub');
+    bdayOrig = { wave: wave ? wave.textContent : '', sub: sub ? sub.textContent : '' };
+  }
   bdayPaintHome(name);
   var seenKey = 'mjm_bday_seen_' + today, seen = false;
   try { seen = !!localStorage.getItem(seenKey); } catch (e) {}
-  if (seen || row.birthday_wished_on === today) return;
+  if (seen || row.birthday_wished_on === today) { bdayDoneFor = today; return; }
+  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!calm) {
+    // Wait for a moment they'll see it: app in front, nobody typing.
+    if (document.visibilityState === 'hidden') return;
+    if (typeof hasUnsavedInput === 'function' && hasUnsavedInput()) return;
+    if (document.getElementById('bday-gift')) return;
+  }
+  bdayDoneFor = today;
   try { localStorage.setItem(seenKey, '1'); } catch (e) {}
   fetch(SURL + '/rest/v1/profiles?email=eq.' + encodeURIComponent(u.email), {
     method: 'PATCH', headers: { apikey: SKEY, Authorization: 'Bearer ' + SKEY, 'Content-Type': 'application/json' },
     body: JSON.stringify({ birthday_wished_on: today })
   }).catch(function () {});
-  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (calm) return;
   bdayGift(name, function () {
     var n = document.getElementById('greet-name-text');
@@ -172,5 +206,7 @@ async function bdayCheck() {
 }
 
 document.addEventListener('DOMContentLoaded', function () { setTimeout(bdayCheck, 700); });
-// App left open overnight / brought back the next day.
+// Brought back to the front / left open all day or overnight.
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') bdayCheck(); });
+window.addEventListener('focus', function () { bdayCheck(); });
+setInterval(bdayCheck, 5 * 60 * 1000);
