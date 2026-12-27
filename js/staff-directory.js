@@ -2,11 +2,14 @@
 // Everyone's name, email, extension and birthday (day and month), as HR
 // keeps them in admin -> Staff Directory (js/staff-details-admin.js;
 // docs/staff-directory-birthday.sql). Birthdays HR has hidden aren't shown.
+// 🏢 Others: people without MJMConnect (reception, building management…)
+// that HR adds (directory_contacts, docs/directory-others.sql), listed
+// below the staff. A phone number gets a Call button on phones.
 // Staff can't change anything here. An extension can only be dialled from
 // an office desk phone, so it's just shown. The email address is shown
 // as text (no Email button).
 
-var SD = { rows: null, q: '' };
+var SD = { rows: null, contacts: [], q: '' };
 var SD_TINTS = [['#E3F2EC', '#0F6E5C'], ['#FCEFD9', '#8A5A0B'], ['#E6EEFB', '#1F63B0'], ['#F6E3EF', '#8A1C5C'], ['#EDE7FB', '#5B3CB0']];
 var SD_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -33,6 +36,15 @@ var SD_CSS = ''
   + '.sd-chip{font-size:12px;font-weight:700;padding:7px 12px;border-radius:20px;background:var(--surface);border:1px solid var(--border);color:var(--text2,var(--text-secondary));cursor:pointer;font-family:inherit}'
   + '.sd-chip.on{background:var(--green-dark,var(--green));border-color:var(--green-dark,var(--green));color:#fff}'
   + '.sd-chip.warn{color:#A32D2D;border-color:#F0C4C4}'
+  + '.sd-sec{font-size:11.5px;font-weight:800;color:var(--text-secondary,var(--text3));margin:14px 4px 8px;letter-spacing:.3px;text-transform:uppercase;grid-column:1/-1}'
+  + '.sd-sec.first{margin-top:4px}'
+  + '.sd-cav{background:#EEF1F5;font-size:19px}'
+  + '.sd-role{font-size:12px;font-weight:700;color:#1F63B0;margin-top:1px}'
+  + '.sd-phone{color:var(--text-primary,var(--text));font-weight:700;white-space:nowrap}'
+  + '.sd-call{background:#E3F2EC;color:#0F6E5C}'
+  + '.sd-tag{font-size:10px;font-weight:800;color:#1F63B0;background:#E6EEFB;border-radius:5px;padding:1px 6px;margin-left:6px;vertical-align:2px}'
+  + '.sd-add{display:inline-flex;align-items:center;gap:6px;border:1.5px dashed #0F6E5C;color:#0F6E5C;background:var(--surface);border-radius:20px;padding:6px 13px;font:inherit;font-size:12px;font-weight:800;margin-left:auto;cursor:pointer}'
+  + '@media (min-width:960px){.sd-call{display:none}}'
   + '@media (min-width:960px){.sd-search,.sd-count,.sd-chips{max-width:1100px}.sd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));column-gap:10px;max-width:1100px}.sd-grid .sd-letter{display:none}.sd-count{margin-bottom:8px}}';
 (function () { var st = document.createElement('style'); st.id = 'sd-css'; st.textContent = SD_CSS; document.head.appendChild(st); })();
 
@@ -60,6 +72,39 @@ function sdCardHtml(r, i, opts) {
     + '</div>';
 }
 
+// 🏢 Others: icon from the name / role.
+function sdContactIcon(c) {
+  var t = ((c.name || '') + ' ' + (c.role || '')).toLowerCase();
+  if (/recept|front desk|lobby/.test(t)) return '🛎️';
+  if (/secur|guard|access/.test(t)) return '🛡️';
+  if (/\bit\b|helpdesk|computer|network|tech/.test(t)) return '💻';
+  if (/build|management|landlord|facilit|maint/.test(t)) return '🏢';
+  if (/clean/.test(t)) return '🧹';
+  if (/clinic|doctor|medic|nurse/.test(t)) return '🩺';
+  if (/driver|transport|parking|car park/.test(t)) return '🚗';
+  return '📇';
+}
+function sdTel(p) { return String(p || '').replace(/[^\d+]/g, ''); }
+// opts.edit: admin, a ✏️ button calling opts.edit + '(' + i + ')' and a CONTACT tag.
+function sdContactHtml(c, i, opts) {
+  opts = opts || {};
+  var meta = [];
+  if (c.ext) meta.push('<span class="sd-ext"><i class="ti ti-phone"></i> Ext ' + sdEsc(c.ext) + '</span>');
+  if (c.phone) meta.push('<span class="sd-phone">📱 ' + sdEsc(c.phone) + '</span>');
+  var call = c.phone && sdTel(c.phone) ? '<a class="sd-btn sd-call" href="tel:' + sdEsc(sdTel(c.phone)) + '"><i class="ti ti-phone-call"></i>Call</a>' : '';
+  var edit = opts.edit ? '<button type="button" class="sd-btn sd-edit" title="Edit" onclick="' + opts.edit + '(' + i + ')"><i class="ti ti-pencil"></i></button>' : '';
+  return '<div class="sd-row sd-other"><div class="sd-av sd-cav">' + sdContactIcon(c) + '</div><div class="sd-info">'
+    + '<div class="sd-nm">' + sdEsc(c.name) + (opts.edit ? '<span class="sd-tag">CONTACT</span>' : '') + '</div>'
+    + (c.role ? '<div class="sd-role">' + sdEsc(c.role) + '</div>' : '')
+    + (c.email ? '<div class="sd-em">' + sdEsc(c.email) + '</div>' : '')
+    + (meta.length ? '<div class="sd-bd">' + meta.join('<span class="sd-dot">·</span>') + '</div>' : '') + '</div>'
+    + (call || edit ? '<div class="sd-act">' + call + edit + '</div>' : '') + '</div>';
+}
+function sdContactMatches(c, q) { return !q || [c.name, c.role, c.email, c.ext, c.phone].join(' ').toLowerCase().indexOf(q) !== -1; }
+async function sdLoadContacts(get) {
+  try { var c = await get(); return Array.isArray(c) ? c : null; } catch (e) { return null; } // null: SQL not run yet
+}
+
 // ── Staff app screen ──
 async function sdLoad() {
   try { localStorage.setItem('mjm_sd_seen', '1'); } catch (e) {}
@@ -74,7 +119,8 @@ async function sdLoad() {
   } catch (e) { rows = null; }
   if (!Array.isArray(rows)) { el.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--red-text);text-align:center;padding:8px 0;">Could not load the directory. Pull down to try again.</div></div>'; return; }
   SD.rows = rows.filter(function (r) { return r.email; });
-  el.innerHTML = '<div class="sd-search"><i class="ti ti-search"></i><input id="sd-q" type="search" placeholder="Search name or ext." autocomplete="off" oninput="SD.q=this.value;sdList()" value="' + sdEsc(SD.q) + '"></div><div id="sd-list"></div>';
+  SD.contacts = (await sdLoadContacts(function () { return sbGet('directory_contacts', 'select=*&order=name.asc&limit=500'); })) || [];
+  el.innerHTML = '<div class="sd-search"><i class="ti ti-search"></i><input id="sd-q" type="search" placeholder="Search name, role or ext." autocomplete="off" oninput="SD.q=this.value;sdList()" value="' + sdEsc(SD.q) + '"></div><div id="sd-list"></div>';
   sdList();
 }
 
@@ -83,14 +129,21 @@ function sdList() {
   if (!box || !SD.rows) return;
   var q = SD.q.trim().toLowerCase();
   var list = SD.rows.filter(function (r) { return !q || ((r.full_name || '') + ' ' + (r.email || '') + ' ' + (r.ext || '')).toLowerCase().indexOf(q) !== -1; });
-  var html = '<div class="sd-count">' + list.length + ' staff</div><div class="sd-grid">', last = '';
+  var others = (SD.contacts || []).filter(function (c) { return sdContactMatches(c, q); });
+  var hasOthers = (SD.contacts || []).length > 0;
+  var html = '<div class="sd-count">' + list.length + ' staff' + (hasOthers ? ' · ' + others.length + ' other' + (others.length === 1 ? '' : 's') : '') + '</div><div class="sd-grid">', last = '';
+  if (hasOthers && list.length) html += '<div class="sd-sec first">👥 Staff</div>';
   list.forEach(function (r) {
     var letter = (r.full_name || r.email)[0].toUpperCase();
     if (!q && letter !== last) { last = letter; html += '<div class="sd-letter">' + sdEsc(letter) + '</div>'; }
     html += sdCardHtml(r, SD.rows.indexOf(r));
   });
+  if (others.length) {
+    html += '<div class="sd-sec' + (list.length ? '' : ' first') + '">🏢 Others</div>';
+    others.forEach(function (c) { html += sdContactHtml(c, SD.contacts.indexOf(c)); });
+  }
   html += '</div>';
-  if (!list.length) html += '<div class="card"><div style="font-size:12.5px;color:var(--text-secondary);text-align:center;padding:10px 0;">No one matches “' + sdEsc(SD.q) + '”.</div></div>';
+  if (!list.length && !others.length) html += '<div class="card"><div style="font-size:12.5px;color:var(--text-secondary);text-align:center;padding:10px 0;">No one matches “' + sdEsc(SD.q) + '”.</div></div>';
   box.innerHTML = html;
 }
 
