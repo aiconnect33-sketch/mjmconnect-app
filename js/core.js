@@ -138,6 +138,7 @@ function recordScreenChange(name) {
   }
   currentScreenName = name;
   updatePageSubheader(name);
+  if (window.mjmApplyUpdateOnScreenChange) window.mjmApplyUpdateOnScreenChange();
   // Every screen-section shares the one scrollable .screen-body, so without
   // this a screen opens wherever the PREVIOUS screen happened to be
   // scrolled to -- e.g. Booking showing halfway down instead of its top.
@@ -589,6 +590,10 @@ async function refreshAppData() {
 // True if any visible text/date/time field or textarea on screen has
 // unsaved content -- search/filter boxes (id containing "search") don't
 // count, since leftover search text isn't work anyone would lose.
+document.addEventListener('input', function (e) {
+  var t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) t.__mjmTyped = true;
+}, true);
 function hasUnsavedInput() {
   // Checked against the resolved .type PROPERTY, not an [type="..."] attribute
   // selector -- a plain <input> with no type attribute is still a text input
@@ -601,9 +606,13 @@ function hasUnsavedInput() {
     if (el.tagName === 'INPUT' && !textTypes[el.type]) continue;
     if (el.offsetParent === null) continue;
     if (el.id && el.id.indexOf('search') !== -1) continue;
+    if (/search/i.test(el.placeholder || '')) continue;
     // Filled in by the page itself and not changed since (e.g. the
     // Attendance report's date filters) isn't someone's typing.
     if (el.value === el.defaultValue) continue;
+    // Only boxes someone actually typed in (see the input listener below);
+    // text the page put there itself, or a leftover form, isn't typing.
+    if (!el.__mjmTyped) continue;
     if (el.value && el.value.trim()) return true;
   }
   return false;
@@ -612,7 +621,7 @@ function hasUnsavedInput() {
 function initVersionCheck() {
   var selfUrl = location.pathname.split('/').pop() || 'index.html';
   var knownTag = null, seenTag = null;
-  var checking = false;
+  var checking = false, updateReady = false;
 
   // The page plus every script it loads from this site -- most updates
   // only touch a js/ file, which checking the page alone would miss.
@@ -642,27 +651,25 @@ function initVersionCheck() {
       // Only act once the same new version is seen on two checks in a row, so
       // a brief mix of old and new files while the site updates doesn't count.
       if (tag !== seenTag) { seenTag = tag; setTimeout(checkForUpdate, 30000); return; }
-      // Safe to apply quietly unless it would blow away something
-      // someone's mid-typing -- only then fall back to the banner.
-      if (hasUnsavedInput()) showUpdateBanner();
-      else location.reload();
+      // Never reload in front of someone. Wait for a moment they won't
+      // notice: the app going to the background, or them opening another
+      // screen (the page comes back on that screen). Never while typing.
+      updateReady = true;
+      if (document.visibilityState === 'hidden') applyUpdate();
     }).catch(function () {}).finally(function () { checking = false; });
   }
 
-  function showUpdateBanner() {
-    if (document.getElementById('update-banner')) return;
-    var el = document.createElement('div');
-    el.id = 'update-banner';
-    el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:92px;z-index:9998;'
-      + 'background:#0F6E5C;color:#fff;border-radius:14px;padding:12px 14px;'
-      + 'display:flex;align-items:center;gap:10px;box-shadow:0 4px 16px rgba(0,0,0,0.25);font-family:inherit;';
-    el.innerHTML = '<div style="flex:1;font-size:12.5px;font-weight:600;">A new version of the app is available.</div>'
-      + '<button onclick="location.reload()" style="background:#fff;color:#0F6E5C;border:none;border-radius:9px;padding:8px 14px;font-size:12.5px;font-weight:700;font-family:inherit;cursor:pointer;">Refresh</button>';
-    document.body.appendChild(el);
+  function applyUpdate() {
+    if (!updateReady || hasUnsavedInput()) return;
+    updateReady = false;
+    location.reload();
   }
+  // Called by recordScreenChange after the new screen is remembered.
+  window.mjmApplyUpdateOnScreenChange = function () { if (updateReady) setTimeout(applyUpdate, 0); };
 
   checkForUpdate();
   document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') { applyUpdate(); return; }
     if (document.visibilityState === 'visible') checkForUpdate();
   });
   setInterval(checkForUpdate, 5 * 60 * 1000);
