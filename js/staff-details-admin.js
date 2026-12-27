@@ -1,98 +1,111 @@
-// ── 📇 Staff Details (admin page, Admin Only) ──
-// HR keeps each person's extension and birthday (day and month, no year)
-// here; the staff app shows them in 📇 Staff Directory (js/staff-directory.js)
-// and uses the birthday for the birthday wish (js/birthday.js). "Hide
-// birthday" keeps it out of the directory; the wish still happens.
-// Every change saves straight away. docs/staff-directory-birthday.sql.
+// ── 📇 Staff Directory (admin page, Admin Only) ──
+// The same cards staff see in 📇 Staff Directory (sdCardHtml in
+// js/staff-directory.js), plus what only HR needs: missing Ext. / birthday
+// in red, birthdays that are hidden from staff, a "Missing details" filter
+// and a ✏️ button per card. Nothing changes until HR taps Save in the edit
+// window, so a stray click can't alter anyone's details.
+// Birthday is day and month only (no year); "Hide birthday from staff"
+// keeps it out of the staff directory, and the birthday wish still happens
+// (js/birthday.js). docs/staff-directory-birthday.sql.
 
-var SDA = { rows: null, q: '' };
+var SDA = { rows: null, q: '', missing: false };
 var SDA_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 var SDA_MAXDAY = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
+(function () {
+  var st = document.createElement('style');
+  st.textContent = ''
+    + '.sda-head{font-size:15px;font-weight:800;color:var(--text);margin-bottom:2px}'
+    + '.sda-sub{font-size:12px;color:var(--text3);margin-bottom:14px;line-height:1.5}'
+    + '.sd-chips{display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap}'
+    + '.sda-bg{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:9998}'
+    + '.sda-ed{position:fixed;z-index:9999;background:var(--surface);border-radius:18px;padding:20px;width:380px;max-width:calc(100vw - 32px);left:50%;top:50%;transform:translate(-50%,-50%);box-shadow:0 20px 50px rgba(0,0,0,.25);box-sizing:border-box}'
+    + '.sda-ed label.l{display:block;font-size:11.5px;font-weight:700;color:var(--text3);margin:12px 0 5px;text-transform:uppercase;letter-spacing:.3px}'
+    + '.sda-ed input[type=text],.sda-ed select{padding:10px 11px;border:1.5px solid var(--border);border-radius:10px;font:inherit;font-size:14px;background:var(--surface);color:var(--text)}'
+    + '.sda-ed .sda-err{font-size:12px;color:#A32D2D;font-weight:700;margin-top:10px;min-height:0}'
+    + '.sda-ed .b{border-radius:10px;padding:11px;font:inherit;font-weight:800;cursor:pointer}';
+  document.head.appendChild(st);
+})();
+
 function sdaEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function sdaIsMissing(r) { return !r.ext || !r.birth_day || !r.birth_month; }
 
 async function sdaLoad() {
   var el = document.getElementById('staffdetails');
   if (!el) return;
-  el.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--text3);text-align:center;padding:8px 0;">Loading…</div></div>';
+  if (!SDA.rows) el.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--text3);text-align:center;padding:8px 0;">Loading…</div></div>';
   var rows;
   try { rows = await sbFetch('GET', '/rest/v1/profiles?role=neq.pending&select=full_name,email,ext,birth_day,birth_month,hide_birthday&order=full_name.asc&limit=1000'); }
   catch (e) {
-    el.innerHTML = '<div class="card" style="font-size:13px;line-height:1.5;"><b>Staff Details isn’t set up yet.</b><br>Run <code>docs/staff-directory-birthday.sql</code> once in the Supabase SQL Editor, then open this page again.</div>';
+    el.innerHTML = '<div class="card" style="font-size:13px;line-height:1.5;"><b>Staff Directory isn’t set up yet.</b><br>Run <code>docs/staff-directory-birthday.sql</code> once in the Supabase SQL Editor, then open this page again.</div>';
     return;
   }
   SDA.rows = (rows || []).filter(function (r) { return r.email; });
-  el.innerHTML = '<div class="sec-title" style="margin-bottom:4px;">Staff Details</div>'
-    + '<div style="font-size:11.5px;color:var(--text3);line-height:1.5;margin-bottom:14px;max-width:760px;">Ext., email and birthday (day and month, no year) are shown to all staff in 📇 Staff Directory. Tick <b>Hide birthday</b> for anyone who would rather keep theirs private: they still get their birthday wish. Changes save straight away.</div>'
-    + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">'
-    + '<input type="search" id="sda-q" placeholder="🔍 Search staff" value="' + sdaEsc(SDA.q) + '" oninput="SDA.q=this.value;sdaTable()" style="padding:9px 12px;border:1.5px solid var(--border);border-radius:10px;font:inherit;font-size:13px;width:260px;max-width:100%;background:var(--surface);color:var(--text);">'
-    + '<span id="sda-missing" style="margin-left:auto;font-size:12px;color:var(--text3);"></span></div>'
-    + '<div style="background:var(--surface);border-radius:14px;border:1px solid var(--border);overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:640px;">'
-    + '<thead><tr>' + ['Name', 'Email', 'Ext.', 'Birthday (day & month)', 'Hide birthday'].map(function (t, i) {
-      return '<th style="text-align:' + (i === 4 ? 'center' : 'left') + ';font-size:11.5px;color:var(--text3);font-weight:700;padding:10px 12px;border-bottom:1px solid var(--border);white-space:nowrap;">' + t + '</th>';
-    }).join('') + '<th style="border-bottom:1px solid var(--border);"></th></tr></thead><tbody id="sda-body"></tbody></table></div>';
-  sdaTable();
+  el.innerHTML = '<div class="sda-head">Staff Directory</div>'
+    + '<div class="sda-sub">What staff see in 📇 Staff Directory. Tap ✏️ to change someone’s Ext. or birthday.</div>'
+    + '<div class="sd-search"><i class="ti ti-search"></i><input id="sda-q" type="search" placeholder="Search name or ext." autocomplete="off" value="' + sdaEsc(SDA.q) + '" oninput="SDA.q=this.value;sdaList()"></div>'
+    + '<div class="sd-chips" id="sda-chips"></div><div id="sda-list"></div>';
+  sdaList();
 }
 
-function sdaTable() {
-  var body = document.getElementById('sda-body');
-  if (!body || !SDA.rows) return;
-  var q = SDA.q.trim().toLowerCase(), now = new Date();
-  var missing = SDA.rows.filter(function (r) { return !r.ext || !r.birth_day || !r.birth_month; }).length;
-  var m = document.getElementById('sda-missing');
-  if (m) m.textContent = missing ? missing + ' staff missing Ext. or birthday' : 'Everyone’s details are filled in ✓';
-  var sel = 'padding:7px;border:1.5px solid var(--border);border-radius:8px;font:inherit;font-size:13px;background:var(--surface);color:var(--text);';
-  body.innerHTML = SDA.rows.map(function (r, i) {
-    if (q && ((r.full_name || '') + ' ' + r.email + ' ' + (r.ext || '')).toLowerCase().indexOf(q) === -1) return '';
-    var today = typeof bdayIsOn === 'function' && bdayIsOn(r.birth_day, r.birth_month, now);
-    var days = '<option value="">Day</option>';
-    for (var d = 1; d <= 31; d++) days += '<option value="' + d + '"' + (r.birth_day === d ? ' selected' : '') + '>' + d + '</option>';
-    var months = '<option value="">Month</option>' + SDA_MONTHS.map(function (mn, k) { return '<option value="' + (k + 1) + '"' + (r.birth_month === k + 1 ? ' selected' : '') + '>' + mn + '</option>'; }).join('');
-    return '<tr style="border-bottom:1px solid var(--border);' + (today ? 'background:#FFFBEF;' : '') + '">'
-      + '<td style="padding:8px 12px;font-weight:700;white-space:nowrap;">' + sdaEsc(r.full_name || r.email) + (today ? ' <span style="font-size:11px;">🎂 today</span>' : '') + '</td>'
-      + '<td style="padding:8px 12px;color:var(--text3);">' + sdaEsc(r.email) + '</td>'
-      + '<td style="padding:6px 12px;"><input id="sda-ext-' + i + '" value="' + sdaEsc(r.ext || '') + '" placeholder="Ext" maxlength="12" inputmode="numeric" onchange="sdaSave(' + i + ',\'ext\',this.value)" style="width:72px;padding:7px 9px;border:1.5px solid var(--border);border-radius:8px;font:inherit;font-size:13px;background:var(--surface);color:var(--text);"></td>'
-      + '<td style="padding:6px 12px;white-space:nowrap;"><select id="sda-day-' + i + '" onchange="sdaBirthday(' + i + ')" style="' + sel + '">' + days + '</select> '
-      + '<select id="sda-mon-' + i + '" onchange="sdaBirthday(' + i + ')" style="' + sel + '">' + months + '</select></td>'
-      + '<td style="padding:6px 12px;text-align:center;"><input type="checkbox" id="sda-hide-' + i + '"' + (r.hide_birthday ? ' checked' : '') + ' onchange="sdaSave(' + i + ',\'hide_birthday\',this.checked)" style="width:17px;height:17px;accent-color:#0F6E5C;cursor:pointer;"></td>'
-      + '<td style="padding:6px 8px;width:60px;font-size:11px;font-weight:700;" id="sda-st-' + i + '"></td></tr>';
-  }).join('');
+function sdaList() {
+  var box = document.getElementById('sda-list'), chips = document.getElementById('sda-chips');
+  if (!box || !SDA.rows) return;
+  var miss = SDA.rows.filter(sdaIsMissing).length;
+  if (!miss) SDA.missing = false;
+  chips.innerHTML = '<button type="button" class="sd-chip' + (SDA.missing ? '' : ' on') + '" onclick="SDA.missing=false;sdaList()">All · ' + SDA.rows.length + '</button>'
+    + (miss ? '<button type="button" class="sd-chip' + (SDA.missing ? ' on' : ' warn') + '" id="sda-miss-chip" onclick="SDA.missing=true;sdaList()">⚠ Missing details · ' + miss + '</button>'
+      : '<span style="font-size:12px;color:var(--green);font-weight:700;align-self:center;">✓ Everyone’s details are filled in</span>');
+  var q = SDA.q.trim().toLowerCase();
+  var list = SDA.rows.filter(function (r) {
+    if (SDA.missing && !sdaIsMissing(r)) return false;
+    return !q || ((r.full_name || '') + ' ' + r.email + ' ' + (r.ext || '')).toLowerCase().indexOf(q) !== -1;
+  });
+  box.innerHTML = list.length
+    ? '<div class="sd-grid">' + list.map(function (r) { return sdCardHtml(r, SDA.rows.indexOf(r), { admin: true, edit: 'sdaEdit' }); }).join('') + '</div>'
+    : '<div class="card"><div style="font-size:12.5px;color:var(--text3);text-align:center;padding:10px 0;">No one matches “' + sdaEsc(SDA.q) + '”.</div></div>';
 }
 
-function sdaStatus(i, ok) {
-  var el = document.getElementById('sda-st-' + i);
-  if (!el) return;
-  el.style.color = ok ? 'var(--green)' : '#A32D2D';
-  el.textContent = ok ? 'Saved ✓' : 'Not saved';
-  clearTimeout(el._t); if (ok) el._t = setTimeout(function () { el.textContent = ''; }, 2000);
-}
-
-async function sdaPatch(i, patch) {
+// ✏️ Edit window -- nothing is saved until Save.
+function sdaClose() { ['sda-bg', 'sda-ed'].forEach(function (id) { var e = document.getElementById(id); if (e) e.remove(); }); }
+function sdaEdit(i) {
   var r = SDA.rows[i];
+  if (!r) return;
+  sdaClose();
+  var days = '<option value="">Day</option>';
+  for (var d = 1; d <= 31; d++) days += '<option value="' + d + '"' + (r.birth_day === d ? ' selected' : '') + '>' + d + '</option>';
+  var months = '<option value="">Month</option>' + SDA_MONTHS.map(function (mn, k) { return '<option value="' + (k + 1) + '"' + (r.birth_month === k + 1 ? ' selected' : '') + '>' + mn + '</option>'; }).join('');
+  var bg = document.createElement('div'); bg.id = 'sda-bg'; bg.className = 'sda-bg'; bg.onclick = sdaClose;
+  var ed = document.createElement('div'); ed.id = 'sda-ed'; ed.className = 'sda-ed'; ed.setAttribute('role', 'dialog');
+  ed.innerHTML = '<div style="font-size:17px;font-weight:800;color:var(--text);">✏️ Edit details</div>'
+    + '<div style="font-size:12.5px;color:var(--text3);margin-top:3px;word-break:break-all;">' + sdaEsc(r.full_name || r.email) + ' · ' + sdaEsc(r.email) + '</div>'
+    + '<label class="l" for="sda-ext">Ext.</label><input type="text" id="sda-ext" value="' + sdaEsc(r.ext || '') + '" maxlength="12" inputmode="numeric" placeholder="e.g. 209" style="width:120px;">'
+    + '<label class="l">Birthday (day & month)</label><div style="display:flex;gap:8px;"><select id="sda-day">' + days + '</select><select id="sda-mon">' + months + '</select></div>'
+    + '<label style="font-size:13px;color:var(--text);font-weight:600;display:flex;align-items:center;gap:8px;margin-top:14px;cursor:pointer;"><input type="checkbox" id="sda-hide"' + (r.hide_birthday ? ' checked' : '') + ' style="width:17px;height:17px;accent-color:#0F6E5C;"> Hide birthday from staff</label>'
+    + '<div class="sda-err" id="sda-err"></div>'
+    + '<div style="display:flex;gap:8px;margin-top:14px;"><button type="button" class="b" style="flex:1;border:1.5px solid var(--border);background:var(--surface);color:var(--text2);" onclick="sdaClose()">Cancel</button>'
+    + '<button type="button" class="b" id="sda-save" style="flex:1.4;border:none;background:var(--green);color:#fff;" onclick="sdaSaveEdit(' + i + ')">Save</button></div>';
+  document.body.appendChild(bg); document.body.appendChild(ed);
+  document.addEventListener('keydown', sdaEsc_);
+}
+function sdaEsc_(e) { if (e.key === 'Escape') { sdaClose(); document.removeEventListener('keydown', sdaEsc_); } }
+
+async function sdaSaveEdit(i) {
+  var r = SDA.rows[i], err = document.getElementById('sda-err'), btn = document.getElementById('sda-save');
+  var ext = document.getElementById('sda-ext').value.trim() || null;
+  var d = parseInt(document.getElementById('sda-day').value, 10) || null;
+  var m = parseInt(document.getElementById('sda-mon').value, 10) || null;
+  var hide = document.getElementById('sda-hide').checked;
+  if (!!d !== !!m) { err.textContent = 'Pick both the day and the month, or leave both empty.'; return; }
+  if (d && d > SDA_MAXDAY[m - 1]) { err.textContent = SDA_MONTHS[m - 1] + ' has only ' + SDA_MAXDAY[m - 1] + ' days.'; return; }
+  var patch = { ext: ext, birth_day: d, birth_month: m, hide_birthday: hide };
+  btn.disabled = true; btn.textContent = 'Saving…'; err.textContent = '';
   try {
     await sbFetch('PATCH', '/rest/v1/profiles?email=eq.' + encodeURIComponent(r.email), patch, { Prefer: '' });
-    Object.assign(r, patch); sdaStatus(i, true);
-    var m = document.getElementById('sda-missing');
-    if (m) { var n = SDA.rows.filter(function (x) { return !x.ext || !x.birth_day || !x.birth_month; }).length; m.textContent = n ? n + ' staff missing Ext. or birthday' : 'Everyone’s details are filled in ✓'; }
-  } catch (e) { sdaStatus(i, false); alert('Could not save. Please try again.'); }
-}
-
-function sdaSave(i, field, value) {
-  var patch = {};
-  patch[field] = field === 'ext' ? (String(value).trim() || null) : value;
-  if (field === 'ext') { var el = document.getElementById('sda-ext-' + i); if (el) el.value = patch.ext || ''; }
-  sdaPatch(i, patch);
-}
-
-// Saved once both are picked (or both cleared).
-function sdaBirthday(i) {
-  var d = parseInt(document.getElementById('sda-day-' + i).value, 10) || null;
-  var m = parseInt(document.getElementById('sda-mon-' + i).value, 10) || null;
-  if (!!d !== !!m) return;
-  if (d && d > SDA_MAXDAY[m - 1]) {
-    alert(SDA_MONTHS[m - 1] + ' has only ' + SDA_MAXDAY[m - 1] + ' days.');
-    document.getElementById('sda-day-' + i).value = '';
-    return;
+    Object.assign(r, patch);
+    sdaClose(); sdaList();
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'Save';
+    err.textContent = 'Could not save. Please try again.';
   }
-  sdaPatch(i, { birth_day: d, birth_month: m });
 }
