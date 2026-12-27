@@ -3,8 +3,8 @@
 // keeps them in admin -> Staff Directory (js/staff-details-admin.js;
 // docs/staff-directory-birthday.sql). Birthdays HR has hidden aren't shown.
 // Staff can't change anything here. An extension can only be dialled from
-// an office desk phone, so it's just shown. Email opens the phone's mail
-// app, or Gmail in a new tab on a laptop.
+// an office desk phone, so it's just shown. The email address is shown
+// as text (no Email button).
 
 var SD = { rows: null, q: '' };
 var SD_TINTS = [['#E3F2EC', '#0F6E5C'], ['#FCEFD9', '#8A5A0B'], ['#E6EEFB', '#1F63B0'], ['#F6E3EF', '#8A1C5C'], ['#EDE7FB', '#5B3CB0']];
@@ -29,7 +29,6 @@ var SD_CSS = ''
   + '.sd-act{display:flex;gap:6px;margin-left:auto;flex-shrink:0;align-items:center}'
   + '.sd-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:50px;height:44px;border-radius:11px;font:inherit;font-size:10px;font-weight:800;gap:1px;border:none;cursor:pointer;text-decoration:none;padding:0 6px;box-sizing:border-box}'
   + '.sd-btn i{font-size:17px}'
-  + '.sd-mail{background:#E6EEFB;color:#1F63B0}'
   + '.sd-edit{background:var(--surface);color:var(--text2,var(--text-secondary));border:1.5px solid var(--border);min-width:36px;width:36px;height:36px;border-radius:10px;padding:0}.sd-edit i{font-size:16px}'
   + '.sd-chip{font-size:12px;font-weight:700;padding:7px 12px;border-radius:20px;background:var(--surface);border:1px solid var(--border);color:var(--text2,var(--text-secondary));cursor:pointer;font-family:inherit}'
   + '.sd-chip.on{background:var(--green-dark,var(--green));border-color:var(--green-dark,var(--green));color:#fff}'
@@ -57,23 +56,8 @@ function sdCardHtml(r, i, opts) {
   return '<div class="sd-row"><div class="sd-av" style="background:' + t[0] + ';color:' + t[1] + ';">' + sdEsc(sdInitials(name)) + '</div>'
     + '<div class="sd-info"><div class="sd-nm">' + sdEsc(name) + '</div><div class="sd-em">' + sdEsc(r.email) + '</div>'
     + (meta.length ? '<div class="sd-bd">' + meta.join('<span class="sd-dot">·</span>') + '</div>' : '') + '</div>'
-    + '<div class="sd-act"><a class="sd-btn sd-mail" href="mailto:' + sdEsc(r.email) + '" onclick="return sdMail(event,this)" data-to="' + sdEsc(r.email) + '"><i class="ti ti-mail"></i>Email</a>'
-    + (opts.edit ? '<button type="button" class="sd-btn sd-edit" title="Edit" onclick="' + opts.edit + '(' + i + ')"><i class="ti ti-pencil"></i></button>' : '')
-    + '</div></div>';
-}
-
-// Laptop: open a Gmail "New message" in a new tab with To filled in (staff
-// use Gmail in the browser; handing the address to the computer's mail
-// program often does nothing, or opens Apple Mail / Outlook asking to set
-// up an account). Phone: the normal mailto, which opens the phone's mail
-// app (Gmail on Android; on iPhone, whichever is set as the default).
-function sdGmailUrl(to) { return 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(to); }
-function sdMail(ev, a) {
-  var wide = window.matchMedia && window.matchMedia('(min-width: 960px) and (pointer: fine)').matches;
-  if (!wide) return true;
-  ev.preventDefault();
-  window.open(sdGmailUrl(a.getAttribute('data-to')), '_blank', 'noopener');
-  return false;
+    + (opts.edit ? '<div class="sd-act"><button type="button" class="sd-btn sd-edit" title="Edit" onclick="' + opts.edit + '(' + i + ')"><i class="ti ti-pencil"></i></button></div>' : '')
+    + '</div>';
 }
 
 // ── Staff app screen ──
