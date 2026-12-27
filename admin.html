@@ -1202,7 +1202,6 @@ html, body {
     .topbar { justify-content: flex-end; }
     .nav-bar-wrap { display: none; }
     .page-subheader { display: none !important; }
-    #update-banner { left: 268px; bottom: 20px; }
     .screen-body { padding: 24px 32px 32px; }
     .home-hero { background: none; margin: -24px -32px 0; padding: 24px 32px 4px; }
     /* The -8px pull-up below is a mobile-only trick (sits the calendar flush
@@ -4411,6 +4410,10 @@ html, body {
   // True if any visible text/date/time field or textarea on screen has
   // unsaved content -- search/filter boxes (id containing "search") don't
   // count, since leftover search text isn't work anyone would lose.
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) t.__mjmTyped = true;
+  }, true);
   function hasUnsavedInput() {
     // Checked against the resolved .type PROPERTY, not an [type="..."]
     // attribute selector -- a plain <input> with no type attribute is still
@@ -4423,9 +4426,13 @@ html, body {
       if (el.tagName === 'INPUT' && !textTypes[el.type]) continue;
       if (el.offsetParent === null) continue;
       if (el.id && el.id.indexOf('search') !== -1) continue;
+      if (/search/i.test(el.placeholder || '')) continue;
       // Filled in by the page itself and not changed since (e.g. the
       // Attendance report's date filters) isn't someone's typing.
       if (el.value === el.defaultValue) continue;
+      // Only boxes someone actually typed in (see the input listener below);
+      // text the page put there itself, or a leftover form, isn't typing.
+      if (!el.__mjmTyped) continue;
       if (el.value && el.value.trim()) return true;
     }
     return false;
@@ -4473,14 +4480,23 @@ html, body {
 
     function showUpdateBanner() {
       if (document.getElementById('update-banner')) return;
+      var wide = window.matchMedia && window.matchMedia('(min-width: 960px)').matches;
       var el = document.createElement('div');
       el.id = 'update-banner';
-      el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:92px;z-index:9998;'
-        + 'background:#0F6E5C;color:#fff;border-radius:14px;padding:12px 14px;'
+      el.style.cssText = 'position:fixed;' + (wide ? 'right:20px;bottom:20px;width:360px;' : 'left:12px;right:12px;bottom:92px;') + 'z-index:9998;'
+        + 'background:#0F6E5C;color:#fff;border-radius:14px;padding:10px 12px;'
         + 'display:flex;align-items:center;gap:10px;box-shadow:0 4px 16px rgba(0,0,0,0.25);font-family:inherit;';
-      el.innerHTML = '<div style="flex:1;font-size:12.5px;font-weight:600;">A new version of the app is available.</div>'
-        + '<button onclick="location.reload()" style="background:#fff;color:#0F6E5C;border:none;border-radius:9px;padding:8px 14px;font-size:12.5px;font-weight:700;font-family:inherit;cursor:pointer;">Refresh</button>';
+      el.innerHTML = '<div style="flex:1;font-size:12.5px;font-weight:600;line-height:1.35;">New version ready.<div style="font-weight:400;opacity:.85;font-size:11.5px;">Updates by itself once you finish typing.</div></div>'
+        + '<button onclick="location.reload()" style="background:#fff;color:#0F6E5C;border:none;border-radius:9px;padding:7px 12px;font-size:12.5px;font-weight:700;font-family:inherit;cursor:pointer;">Refresh</button>'
+        + '<button aria-label="Close" onclick="this.parentNode.remove()" style="background:none;border:none;color:#fff;opacity:.8;font-size:18px;line-height:1;padding:2px 4px;cursor:pointer;font-family:inherit;">×</button>';
       document.body.appendChild(el);
+      // Apply quietly as soon as nothing typed is left on screen (sent,
+      // cleared or the screen changed) and nobody is in a text box.
+      var t = setInterval(function () {
+        var a = document.activeElement;
+        if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.__mjmTyped) return;
+        if (!hasUnsavedInput()) { clearInterval(t); location.reload(); }
+      }, 20000);
     }
 
     checkForUpdate();
