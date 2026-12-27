@@ -1,6 +1,6 @@
 // ── 🎂 Birthday wish (staff app + admin page) ──
 // On the person's birthday (profiles.birth_day / birth_month, set by HR in
-// admin -> Staff Details; docs/staff-directory-birthday.sql):
+// admin -> Staff Directory; docs/staff-directory-birthday.sql):
 //  - the first time they open the app that day: a gift box drops in, shakes
 //    and opens with party poppers, and the wish rises out ("Thank you! 💚"
 //    closes it). Shown once: birthday_wished_on is saved, so a second phone

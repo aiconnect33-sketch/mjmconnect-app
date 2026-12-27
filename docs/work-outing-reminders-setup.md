@@ -104,7 +104,7 @@ To switch it off later: `select cron.unschedule('work-outing-reminders');`
 
 Run `docs/staff-directory-birthday.sql` once, then redeploy this function
 with the code below. From **6:00 AM** Malaysia time on a staff member's
-birthday (as HR entered it in admin → Staff Details), they get *"🎂 Happy
+birthday (as HR entered it in admin → Staff Directory), they get *"🎂 Happy
 Birthday, Caren Yii! Wishing you a wonderful day ahead."* Sent once, and
 not at all if they've already opened the app that day (they've had the
 gift box).

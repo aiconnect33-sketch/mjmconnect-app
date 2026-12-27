@@ -1271,6 +1271,7 @@ html, body {
 <script src="js/time-wheel.js"></script>
 <script src="js/attendance.js"></script>
 <script src="js/birthday.js"></script>
+<script src="js/staff-directory.js"></script>
 <script src="js/staff-details-admin.js"></script>
 <script src="js/attendance-admin.js"></script>
 <script>
@@ -1348,7 +1349,7 @@ html, body {
 
   <div class="dsk-section-label">Admin Only</div>
   <div class="dsk-item admin-only" id="dsknav-invite" onclick="switchNav('invite')"><i class="ti ti-user-check"></i>Approvals<span class="dsk-item-badge" id="dsknav-invite-badge"></span></div>
-  <div class="dsk-item admin-only" id="dsknav-staffdetails" onclick="switchNav('staffdetails')"><i class="ti ti-address-book"></i>Staff Details</div>
+  <div class="dsk-item admin-only" id="dsknav-staffdetails" onclick="switchNav('staffdetails')"><i class="ti ti-address-book"></i>Staff Directory</div>
   <div class="dsk-item admin-only" id="dsknav-settings" onclick="switchNav('settings')"><i class="ti ti-shield-check"></i>Manage Admins</div>
 
   <div class="dsk-spacer"></div>
@@ -2454,7 +2455,7 @@ html, body {
     <div class="screen-section" id="screen-attendance"><div id="att-admin"></div></div>
 
     <!-- ═══════════════════════════
-         📇 STAFF DETAILS (admin-only) -- js/staff-details-admin.js fills it
+         📇 STAFF DIRECTORY (admin-only) -- js/staff-details-admin.js fills it
     ═══════════════════════════ -->
     <div class="screen-section" id="screen-staffdetails"><div id="staffdetails"></div></div>
 
@@ -2660,9 +2661,9 @@ html, body {
         <i class="ti ti-map-pin"></i> Attendance · Clock In / Out settings
       </button>
 
-      <!-- 📇 Staff Details (Ext. and birthdays for the Staff Directory) -->
+      <!-- 📇 Staff Directory (Ext. and birthdays) -->
       <button class="btn-ghost admin-only" id="settings-staffdetails-link" style="margin:0 0 10px;" onclick="switchNav('staffdetails')">
-        <i class="ti ti-address-book"></i> Staff Details · Ext. and birthdays
+        <i class="ti ti-address-book"></i> Staff Directory · Ext. and birthdays
       </button>
 
       <!-- Manage Admins -->
