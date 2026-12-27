@@ -100,6 +100,14 @@ To switch it off later: `select cron.unschedule('work-outing-reminders');`
 3. Leave it: it starts by itself at the planned time. Don't tap I'm Back:
    within a minute of the Back by time you get *"Still out for work?"*.
 
+## Still out? Before the charge goes up
+
+Run `docs/timeoff-still-out.sql` once, then redeploy this function with
+the code below. **50 minutes into a personal Time Off**, if they still
+haven't tapped I'm Back: *"🚶 Still out? Bank. Tap I'm Back before 3:18 PM
+to keep it at 1h."* Sent once per trip. (At 1h 45m the 2-hour limit
+reminder below still goes out.)
+
 ## Birthday notification
 
 Run `docs/staff-directory-birthday.sql` once, then redeploy this function
@@ -199,6 +207,10 @@ either way).
 //      on (still_out_notified_at), 15 minutes before the 2-hour limit.
 //  11. "Time In fixed" / "Time In request not approved" -- once, after HR
 //      decides on their request (fix_notified_at).
+// "Still out?" before the charge goes up (docs/timeoff-still-out.sql):
+//  13. 50 minutes into a personal trip nobody has tapped I'm Back on: "Tap
+//      I'm Back before 3:18 PM to keep it at 1h." Once (hour_notified_at).
+//      The 2h step is covered by 10 (1h 45m, the 2-hour limit).
 // Birthday (docs/staff-directory-birthday.sql), only to that staff member:
 //  12. "🎂 Happy Birthday, Caren!" -- from 6:00 AM Malaysia time on their
 //      birthday (29 Feb: 28 Feb in other years), once (birthday_pushed_on).
@@ -589,6 +601,25 @@ async function personalFixSteps(now: Date, result: Record<string, number>) {
   }
 }
 
+// 13. 50 minutes out: tap I'm Back before the hour to stay at 1h charged.
+async function personalHourStep(now: Date, result: Record<string, number>) {
+  const from = encodeURIComponent(new Date(now.getTime() - 60 * 60 * 1000).toISOString());
+  const to = encodeURIComponent(new Date(now.getTime() - 50 * 60 * 1000).toISOString());
+  const out: Trip[] = await rest('GET', 'time_off_records?time_in=is.null&entry_type=neq.voided&entry_type=neq.cancel_pending&fix_status=is.null&hour_notified_at=is.null'
+    + '&time_out=gt.' + from + '&time_out=lte.' + to + '&select=id,staff_email,reason,time_out,time_in,fix_time_in,fix_status,duration_minutes') || [];
+  for (const r of out) {
+    const claimed = await rest('PATCH', 'time_off_records?id=eq.' + r.id + '&hour_notified_at=is.null&time_in=is.null', { hour_notified_at: now.toISOString() });
+    if (!claimed || !claimed.length) continue;
+    result.personalHour++;
+    const by = new Date(new Date(r.time_out).getTime() + 60 * 60 * 1000).toISOString();
+    result.sent += await pushTo(r.staff_email, {
+      title: '🚶 Still out? ' + short(r.reason, 40),
+      body: "Tap I'm Back before " + myClock(by) + ' to keep it at 1h.',
+      url: './?open=timeoff', tag: 'to-hour-' + r.id,
+    }, 10 * 60);
+  }
+}
+
 // 12. Birthday notification, from 6:00 AM Malaysia time.
 async function birthdayStep(now: Date, result: Record<string, number>) {
   const local = new Date(now.getTime() + MY_OFFSET_MS);
@@ -618,8 +649,8 @@ Deno.serve(async (req) => {
   const nowIso = encodeURIComponent(now.toISOString());
   const lateIso = encodeURIComponent(new Date(now.getTime() - LATE_LIMIT_MS).toISOString());
   const open = 'time_in=is.null&entry_type=neq.voided';
-  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, personalStillOut: 0, personalFixed: 0, birthdays: 0, sent: 0 };
-  let edoError = '', planError = '', fixError = '', bdayError = '';
+  const result: Record<string, number> = { startingSoon: 0, stillOut: 0, closed: 0, edoGranted: 0, edoMoved: 0, edoExpiring: 0, edoComingUp: 0, personalSoon: 0, personalStarted: 0, personalStillOut: 0, personalFixed: 0, personalHour: 0, birthdays: 0, sent: 0 };
+  let edoError = '', planError = '', fixError = '', hourError = '', bdayError = '';
 
   try {
     // 1. Planned outings starting in the next 10 minutes. Only ones planned
@@ -677,7 +708,11 @@ Deno.serve(async (req) => {
     // 12. Birthday notification.
     try { await birthdayStep(now, result); } catch (e) { bdayError = String(e); }
 
-    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}), ...(fixError ? { fixError } : {}), ...(bdayError ? { bdayError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
+    // 13. 50 minutes out: tap I'm Back before the hour (own try: needs
+    //     docs/timeoff-still-out.sql).
+    try { await personalHourStep(now, result); } catch (e) { hourError = String(e); }
+
+    return new Response(JSON.stringify({ ok: true, ...result, ...(edoError ? { edoError } : {}), ...(planError ? { planError } : {}), ...(fixError ? { fixError } : {}), ...(bdayError ? { bdayError } : {}), ...(hourError ? { hourError } : {}) }), { headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: String(e), ...result }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders() } });
   }
