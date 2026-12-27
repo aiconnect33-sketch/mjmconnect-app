@@ -107,6 +107,15 @@ function tfFixBoxHtml(r) {
     + '<div style="font-size:12.5px;color:var(--text-secondary);margin:4px 0 10px;line-height:1.45;">Tell HR what time you came back. HR checks it and fixes your Time In. Nothing changes until HR approves.</div>'
     + '<button class="book-btn-primary" style="background:var(--green-dark);margin-bottom:0;" onclick="tfShowFixSheet(' + r.id + ')">🙋 Ask HR to fix my Time In</button></div>';
 }
+// From 1 hour out (the charge has gone up to 2h): a small line under I'm
+// Back for anyone who came back earlier and forgot to tap. Same request as
+// the green box past 2 hours.
+function tfFixLineHtml(r, elapsedMin) {
+  if (elapsedMin < 60) return '';
+  if (r.fix_status === 'rejected') return tfFixRejectedHtml(r).replace('Please request a cancellation.', 'Please tap I’m Back.');
+  return '<div class="tf-fix-line" style="font-size:12px;color:var(--text-secondary);margin-top:10px;text-align:center;line-height:1.5;">Came back earlier and forgot to tap? '
+    + '<a href="javascript:void(0)" style="color:var(--text-secondary);font-weight:700;text-decoration:underline;" onclick="tfShowFixSheet(' + r.id + ')">Ask HR to fix the time</a></div>';
+}
 function tfFixRejectedHtml(r) {
   if (r.fix_status !== 'rejected') return '';
   return '<div style="font-size:12px;color:var(--red-text);margin-top:10px;text-align:center;">HR didn’t approve the Time In you asked for'
@@ -664,6 +673,7 @@ function renderTimeOffStatus(openRecord, monthlyMinutes) {
         + '<div class="to-time-line">Out since ' + formatClock(out) + (openRecord.planned_time_out ? ' (as planned)' : '') + ' · ' + elapsedLabel + ' so far</div>'
         + '<div class="to-charge-pill">⏱ ' + formatChargedHours(charged) + ' will be charged if you Time In now</div>'
         + '<button class="book-btn-primary" style="background:var(--green-dark);margin-bottom:0;" onclick="timeInNow(' + openRecord.id + ')">✓ I\'m Back — Time In</button>'
+        + tfFixLineHtml(openRecord, elapsedMin)
         + (typeof tpDidntGoHtml === 'function' ? tpDidntGoHtml(openRecord, 'staff') : '')
         + '</div>';
     }
