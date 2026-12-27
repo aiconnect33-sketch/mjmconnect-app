@@ -1201,6 +1201,10 @@ html, body {
     .topbar .wordmark { display: none; }
     .topbar { justify-content: flex-end; }
     .nav-bar-wrap { display: none; }
+    /* Setting page shortcuts to Attendance / Staff Directory / Staff
+       Activity: on a laptop the sidebar already has these, so only phones
+       (no sidebar) show them. */
+    #settings-attendance-link, #settings-staffdetails-link, #settings-staffactivity-link { display: none !important; }
     .page-subheader { display: none !important; }
     .screen-body { padding: 24px 32px 32px; }
     .home-hero { background: none; margin: -24px -32px 0; padding: 24px 32px 4px; }
