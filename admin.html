@@ -1272,6 +1272,8 @@ html, body {
 <script src="js/birthday.js"></script>
 <script src="js/staff-directory.js"></script>
 <script src="js/staff-details-admin.js"></script>
+<script src="js/staff-activity-admin.js"></script>
+<script src="js/activity.js"></script>
 <script src="js/attendance-admin.js"></script>
 <script>
   // Auth guard — require a logged-in session with an admin role
@@ -1349,6 +1351,7 @@ html, body {
   <div class="dsk-section-label">Admin Only</div>
   <div class="dsk-item admin-only" id="dsknav-invite" onclick="switchNav('invite')"><i class="ti ti-user-check"></i>Approvals<span class="dsk-item-badge" id="dsknav-invite-badge"></span></div>
   <div class="dsk-item admin-only" id="dsknav-staffdetails" onclick="switchNav('staffdetails')"><i class="ti ti-address-book"></i>Staff Directory</div>
+  <div class="dsk-item admin-only" id="dsknav-staffactivity" style="display:none" onclick="switchNav('staffactivity')"><i class="ti ti-activity"></i>Staff Activity</div>
   <div class="dsk-item admin-only" id="dsknav-settings" onclick="switchNav('settings')"><i class="ti ti-shield-check"></i>Manage Admins</div>
 
   <div class="dsk-spacer"></div>
@@ -2457,6 +2460,8 @@ html, body {
          📇 STAFF DIRECTORY (admin-only) -- js/staff-details-admin.js fills it
     ═══════════════════════════ -->
     <div class="screen-section" id="screen-staffdetails"><div id="staffdetails"></div></div>
+    <!-- 👀 Staff Activity (Super Admin only; js/staff-activity-admin.js) -->
+    <div class="screen-section" id="screen-staffactivity"><div id="staffactivity"></div></div>
 
     <!-- ═══════════════════════════
          TIME OFF REPORT (admin-only)
@@ -2665,6 +2670,11 @@ html, body {
         <i class="ti ti-address-book"></i> Staff Directory · Ext. and birthdays
       </button>
 
+      <!-- 👀 Staff Activity (Super Admin only) -->
+      <button class="btn-ghost admin-only" id="settings-staffactivity-link" style="margin:0 0 10px;display:none;" onclick="switchNav('staffactivity')">
+        <i class="ti ti-activity"></i> Staff Activity · Last active
+      </button>
+
       <!-- Manage Admins -->
       <div class="sec-hdr">
         <div class="sec-title">Manage Admins</div>
@@ -2867,7 +2877,7 @@ html, body {
   var SCREENS_WITH_BACK = {
     announce: 1, invite: 1, leave: 1, event: 1, duty: 1, estatetrip: 1,
     timeoff: 1, book: 1, faulty: 1, faultyreport: 1, timeoffreport: 1,
-    menu: 1, settings: 1, staffdetails: 1
+    menu: 1, settings: 1, staffdetails: 1, staffactivity: 1
   };
   var currentScreenName = 'dashboard';
   var screenHistory = [];
@@ -2942,6 +2952,7 @@ html, body {
     if (name === 'timeoffreport') { loadTimeOffReport(); loadEventDayOffReport(); loadWorkOutingsReport(); }
     if (name === 'attendance' && typeof attAdminLoad === 'function') attAdminLoad();
     if (name === 'staffdetails' && typeof sdaLoad === 'function') sdaLoad();
+    if (name === 'staffactivity' && typeof sacLoad === 'function') sacLoad();
     recordScreenChange(name);
     rememberTab(name);
   }
