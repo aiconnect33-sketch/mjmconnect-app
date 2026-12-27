@@ -7,8 +7,11 @@
 // Birthday is day and month only (no year); "Hide birthday from staff"
 // keeps it out of the staff directory, and the birthday wish still happens
 // (js/birthday.js). docs/staff-directory-birthday.sql.
+// 🏢 Others: ＋ Add contact for people without MJMConnect (reception,
+// building management…), listed below the staff (directory_contacts,
+// docs/directory-others.sql). Same rule: nothing saves until Save.
 
-var SDA = { rows: null, q: '', missing: false };
+var SDA = { rows: null, contacts: [], contactsReady: false, q: '', missing: false };
 var SDA_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 var SDA_MAXDAY = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
@@ -41,9 +44,11 @@ async function sdaLoad() {
     return;
   }
   SDA.rows = (rows || []).filter(function (r) { return r.email; });
+  var cs = await sdLoadContacts(function () { return sbFetch('GET', '/rest/v1/directory_contacts?select=*&order=name.asc&limit=500'); });
+  SDA.contactsReady = !!cs; SDA.contacts = cs || [];
   el.innerHTML = '<div class="sda-head">Staff Directory</div>'
-    + '<div class="sda-sub">What staff see in 📇 Staff Directory. Tap ✏️ to change someone’s Ext. or birthday.</div>'
-    + '<div class="sd-search"><i class="ti ti-search"></i><input id="sda-q" type="search" placeholder="Search name or ext." autocomplete="off" value="' + sdaEsc(SDA.q) + '" oninput="SDA.q=this.value;sdaList()"></div>'
+    + '<div class="sda-sub">What staff see in 📇 Staff Directory. Tap ✏️ to change details. Use <b>＋ Add contact</b> for people without MJMConnect (reception, building management…).</div>'
+    + '<div class="sd-search"><i class="ti ti-search"></i><input id="sda-q" type="search" placeholder="Search name, role or ext." autocomplete="off" value="' + sdaEsc(SDA.q) + '" oninput="SDA.q=this.value;sdaList()"></div>'
     + '<div class="sd-chips" id="sda-chips"></div><div id="sda-list"></div>';
   sdaList();
 }
@@ -55,14 +60,20 @@ function sdaList() {
   if (!miss) SDA.missing = false;
   chips.innerHTML = '<button type="button" class="sd-chip' + (SDA.missing ? '' : ' on') + '" onclick="SDA.missing=false;sdaList()">All · ' + SDA.rows.length + '</button>'
     + (miss ? '<button type="button" class="sd-chip' + (SDA.missing ? ' on' : ' warn') + '" id="sda-miss-chip" onclick="SDA.missing=true;sdaList()">⚠ Missing details · ' + miss + '</button>'
-      : '<span style="font-size:12px;color:var(--green);font-weight:700;align-self:center;">✓ Everyone’s details are filled in</span>');
+      : '<span style="font-size:12px;color:var(--green);font-weight:700;align-self:center;">✓ Everyone’s details are filled in</span>')
+    + '<button type="button" class="sd-add" id="sda-add" onclick="sdaEditContact(-1)">＋ Add contact</button>';
   var q = SDA.q.trim().toLowerCase();
   var list = SDA.rows.filter(function (r) {
     if (SDA.missing && !sdaIsMissing(r)) return false;
     return !q || ((r.full_name || '') + ' ' + r.email + ' ' + (r.ext || '')).toLowerCase().indexOf(q) !== -1;
   });
-  box.innerHTML = list.length
-    ? '<div class="sd-grid">' + list.map(function (r) { return sdCardHtml(r, SDA.rows.indexOf(r), { admin: true, edit: 'sdaEdit' }); }).join('') + '</div>'
+  var others = SDA.missing ? [] : SDA.contacts.filter(function (c) { return sdContactMatches(c, q); });
+  var sections = SDA.contacts.length > 0 && !SDA.missing;
+  var html = '';
+  if (list.length) html += (sections ? '<div class="sd-sec first">👥 Staff</div>' : '') + list.map(function (r) { return sdCardHtml(r, SDA.rows.indexOf(r), { admin: true, edit: 'sdaEdit' }); }).join('');
+  if (others.length) html += '<div class="sd-sec' + (list.length ? '' : ' first') + '">🏢 Others · ' + others.length + '</div>' + others.map(function (c) { return sdContactHtml(c, SDA.contacts.indexOf(c), { edit: 'sdaEditContact' }); }).join('');
+  box.innerHTML = html
+    ? '<div class="sd-grid">' + html + '</div>'
     : '<div class="card"><div style="font-size:12.5px;color:var(--text3);text-align:center;padding:10px 0;">No one matches “' + sdaEsc(SDA.q) + '”.</div></div>';
 }
 
@@ -108,4 +119,67 @@ async function sdaSaveEdit(i) {
     btn.disabled = false; btn.textContent = 'Save';
     err.textContent = 'Could not save. Please try again.';
   }
+}
+
+// 🏢 Others: add (i = -1) / edit a contact. Nothing is saved until Save.
+function sdaEditContact(i) {
+  if (!SDA.contactsReady) { alert('Run docs/directory-others.sql once in the Supabase SQL Editor first, then open this page again.'); return; }
+  var c = i >= 0 ? SDA.contacts[i] : {};
+  if (!c) return;
+  sdaClose();
+  var f = function (id, label, val, ph, extra) {
+    return '<div style="' + (extra || '') + '"><label class="l" for="' + id + '">' + label + '</label><input type="text" id="' + id + '" value="' + sdaEsc(val || '') + '" placeholder="' + ph + '" style="width:100%;box-sizing:border-box;"></div>';
+  };
+  var bg = document.createElement('div'); bg.id = 'sda-bg'; bg.className = 'sda-bg'; bg.onclick = sdaClose;
+  var ed = document.createElement('div'); ed.id = 'sda-ed'; ed.className = 'sda-ed'; ed.setAttribute('role', 'dialog');
+  ed.innerHTML = '<div style="font-size:17px;font-weight:800;color:var(--text);">' + (i >= 0 ? '✏️ Edit contact' : '🏢 Add contact') + '</div>'
+    + '<div style="font-size:12.5px;color:var(--text3);margin-top:3px;">For people without MJMConnect: reception, building management, security…</div>'
+    + f('sdc-name', 'Name *', c.name, 'e.g. Reception')
+    + f('sdc-role', 'Role', c.role, 'e.g. Front desk, Level 3')
+    + '<div style="display:flex;gap:10px;">' + f('sdc-ext', 'Ext.', c.ext, 'e.g. 100', 'flex:0 0 110px;') + f('sdc-phone', 'Phone', c.phone, 'e.g. 082-123 456', 'flex:1;') + '</div>'
+    + f('sdc-email', 'Email', c.email, 'e.g. reception@company.com')
+    + '<div style="font-size:11.5px;color:var(--text3);margin-top:10px;">Fill in at least one of Ext., phone or email.</div>'
+    + '<div class="sda-err" id="sda-err"></div>'
+    + '<div style="display:flex;gap:8px;margin-top:14px;"><button type="button" class="b" style="flex:1;border:1.5px solid var(--border);background:var(--surface);color:var(--text2);" onclick="sdaClose()">Cancel</button>'
+    + '<button type="button" class="b" id="sda-save" style="flex:1.4;border:none;background:var(--green);color:#fff;" onclick="sdaSaveContact(' + i + ')">Save</button></div>'
+    + (i >= 0 ? '<button type="button" id="sdc-del" style="width:100%;margin-top:10px;border:none;background:none;color:#A32D2D;font:inherit;font-size:13px;font-weight:700;cursor:pointer;padding:6px;" onclick="sdaDeleteContact(' + i + ')">🗑 Delete contact</button>' : '');
+  document.body.appendChild(bg); document.body.appendChild(ed);
+  ed.addEventListener('input', function () { var e = document.getElementById('sda-err'); if (e) e.textContent = ''; });
+  document.addEventListener('keydown', sdaEsc_);
+  setTimeout(function () { var n = document.getElementById('sdc-name'); if (n && !c.name) n.focus(); }, 50);
+}
+
+async function sdaSaveContact(i) {
+  var v = function (id) { var t = document.getElementById(id).value.replace(/\s+/g, ' ').trim(); return t || null; };
+  var row = { name: v('sdc-name'), role: v('sdc-role'), ext: v('sdc-ext'), phone: v('sdc-phone'), email: v('sdc-email') };
+  var err = document.getElementById('sda-err'), btn = document.getElementById('sda-save');
+  if (!row.name) { err.textContent = 'Please fill in the name.'; return; }
+  if (!row.ext && !row.phone && !row.email) { err.textContent = 'Fill in at least one of Ext., phone or email.'; return; }
+  if (row.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) { err.textContent = 'That email doesn’t look right.'; return; }
+  btn.disabled = true; btn.textContent = 'Saving…'; err.textContent = '';
+  try {
+    if (i >= 0) {
+      row.updated_at = new Date().toISOString();
+      await sbFetch('PATCH', '/rest/v1/directory_contacts?id=eq.' + SDA.contacts[i].id, row);
+      Object.assign(SDA.contacts[i], row);
+    } else {
+      var made = await sbFetch('POST', '/rest/v1/directory_contacts', row);
+      SDA.contacts.push(made && made[0] ? made[0] : row);
+    }
+    SDA.contacts.sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+    sdaClose(); sdaList();
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'Save';
+    err.textContent = 'Could not save. Please try again.';
+  }
+}
+
+async function sdaDeleteContact(i) {
+  var c = SDA.contacts[i];
+  if (!c || !confirm('Delete ' + c.name + ' from the Staff Directory?')) return;
+  try {
+    await sbFetch('DELETE', '/rest/v1/directory_contacts?id=eq.' + c.id, null, { Prefer: '' });
+    SDA.contacts.splice(i, 1);
+    sdaClose(); sdaList();
+  } catch (e) { var err = document.getElementById('sda-err'); if (err) err.textContent = 'Could not delete. Please try again.'; }
 }
