@@ -72,22 +72,8 @@ function sdCardHtml(r, i, opts) {
     + '</div>';
 }
 
-// 🏢 Others: icon from the name / role.
-function sdContactIcon(c) {
-  var t = ((c.name || '') + ' ' + (c.role || '')).toLowerCase();
-  if (/nursery|seedling|oil palm|plantation|estate|farm|garden/.test(t)) return '🌱';
-  if (/recept|front desk|lobby/.test(t)) return '🛎️';
-  if (/secur|guard|access/.test(t)) return '🛡️';
-  if (/\bit\b|helpdesk|computer|network|tech/.test(t)) return '💻';
-  if (/\bhall\b|meeting|conference|event|function room/.test(t)) return '🏛️';
-  if (/\bhr\b|human resource/.test(t)) return '🧑‍💼';
-  if (/build|management|landlord|facilit|maint/.test(t)) return '🏢';
-  if (/clean/.test(t)) return '🧹';
-  if (/clinic|doctor|medic|\bnurse\b|hospital/.test(t)) return '🩺';
-  if (/driver|transport|parking|car park/.test(t)) return '🚗';
-  if (/canteen|cafe|caf\u00e9|kitchen|pantry|food/.test(t)) return '🍽️';
-  return '☎️';
-}
+// 🏢 Others: every contact gets the same ☎️ icon.
+function sdContactIcon() { return '☎️'; }
 function sdTel(p) { return String(p || '').replace(/[^\d+]/g, ''); }
 // opts.edit: admin, a ✏️ button calling opts.edit + '(' + i + ')' and a CONTACT tag.
 function sdContactHtml(c, i, opts) {
