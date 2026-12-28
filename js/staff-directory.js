@@ -72,8 +72,8 @@ function sdCardHtml(r, i, opts) {
     + '</div>';
 }
 
-// 🏢 Others: every contact gets the same ☎️ icon.
-function sdContactIcon() { return '☎️'; }
+// 🏢 Others: every contact gets the same 📞 icon.
+function sdContactIcon() { return '📞'; }
 function sdTel(p) { return String(p || '').replace(/[^\d+]/g, ''); }
 // opts.edit: admin, a ✏️ button calling opts.edit + '(' + i + ')' and a CONTACT tag.
 function sdContactHtml(c, i, opts) {
