@@ -38,7 +38,7 @@ var SD_CSS = ''
   + '.sd-chip.warn{color:#A32D2D;border-color:#F0C4C4}'
   + '.sd-sec{font-size:11.5px;font-weight:800;color:var(--text-secondary,var(--text3));margin:14px 4px 8px;letter-spacing:.3px;text-transform:uppercase;grid-column:1/-1}'
   + '.sd-sec.first{margin-top:4px}'
-  + '.sd-cav{background:#EEF1F5;font-size:19px}'
+  + '.sd-other{padding-left:16px;min-height:44px}'
   + '.sd-role{font-size:12px;font-weight:700;color:#1F63B0;margin-top:1px}'
   + '.sd-phone{color:var(--text-primary,var(--text));font-weight:700;white-space:nowrap}'
   + '.sd-call{background:#E3F2EC;color:#0F6E5C}'
@@ -72,8 +72,6 @@ function sdCardHtml(r, i, opts) {
     + '</div>';
 }
 
-// 🏢 Others: every contact gets the same 📞 icon.
-function sdContactIcon() { return '📞'; }
 function sdTel(p) { return String(p || '').replace(/[^\d+]/g, ''); }
 // opts.edit: admin, a ✏️ button calling opts.edit + '(' + i + ')' and a CONTACT tag.
 function sdContactHtml(c, i, opts) {
@@ -83,7 +81,8 @@ function sdContactHtml(c, i, opts) {
   if (c.phone) meta.push('<span class="sd-phone">📱 ' + sdEsc(c.phone) + '</span>');
   var call = c.phone && sdTel(c.phone) ? '<a class="sd-btn sd-call" href="tel:' + sdEsc(sdTel(c.phone)) + '"><i class="ti ti-phone-call"></i>Call</a>' : '';
   var edit = opts.edit ? '<button type="button" class="sd-btn sd-edit" title="Edit" onclick="' + opts.edit + '(' + i + ')"><i class="ti ti-pencil"></i></button>' : '';
-  return '<div class="sd-row sd-other"><div class="sd-av sd-cav">' + sdContactIcon(c) + '</div><div class="sd-info">'
+  // No icon: places and departments read differently from people.
+  return '<div class="sd-row sd-other"><div class="sd-info">'
     + '<div class="sd-nm">' + sdEsc(c.name) + (opts.edit ? '<span class="sd-tag">CONTACT</span>' : '') + '</div>'
     + (c.role ? '<div class="sd-role">' + sdEsc(c.role) + '</div>' : '')
     + (c.email ? '<div class="sd-em">' + sdEsc(c.email) + '</div>' : '')
