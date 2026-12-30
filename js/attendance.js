@@ -360,10 +360,10 @@
   }
   function lunchRing() {
     var left = lunchLeftMin(), used = Math.min(100, Math.max(2, Math.round((LUNCH_MIN - left) / LUNCH_MIN * 100)));
-    var over = left < 0, last5 = left >= 0 && left <= 5;
+    var over = left <= -0.5, last5 = !over && left <= 5; // over once it would read 1h 31m, as the HR report flags it
     var col = over ? '#C0392B' : last5 ? '#E0662F' : '#F4B740';
     var o = lunchOut(), backBy = new Date(new Date(o.at).getTime() + LUNCH_MIN * 60000);
-    var inner = over ? '+' + Math.ceil(-left) + 'm' : (left >= 60 ? Math.floor(left / 60) + 'h ' + pad(Math.floor(left % 60)) + 'm' : Math.ceil(left) + 'm') + '<br>left';
+    var inner = over ? '+' + Math.ceil(-left) + 'm' : (left >= 60 ? Math.floor(left / 60) + 'h ' + pad(Math.floor(left % 60)) + 'm' : Math.max(0, Math.ceil(left)) + 'm') + '<br>left';
     return '<div class="att-fab att-ringfab" role="button" aria-label="Back from lunch" onclick="attTap()"><div class="att-tm">' + (over ? 'Over 1½ h' : 'Back by ' + shortClock(backBy)) + '</div>'
       + '<div class="att-ring"><div class="rg" style="background:conic-gradient(' + col + ' 0 ' + used + '%, #E6ECE9 ' + used + '% 100%);"></div>'
       + '<div class="in ' + (over ? 'att-red' : 'att-lunch') + '"><i>🍽</i>' + inner + '</div></div><div class="att-lb">Back</div></div>';
