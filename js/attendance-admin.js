@@ -30,7 +30,10 @@
   function fmtDist(m) { return m == null ? '?' : m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m'; }
   // Personal Time Off is charged in whole hours, at least 1h (same rule as
   // the Time Off screens), on the admin page and the staff web alike.
-  function charged(m) { return Math.max(60, Math.ceil(Math.max(0, m || 0) / 60) * 60); }
+  function charged(m) { return Math.max(60, Math.ceil(Math.round(Math.max(0, m || 0)) / 60) * 60); }
+  // Minutes between the clock times shown (seconds dropped), as the Time Off
+  // screens count them: 8:00:10 -> 9:00:45 is 1h, not 1h 01m charged 2h.
+  function clockMin(a, b) { a = new Date(a); b = new Date(b); a.setSeconds(0, 0); b.setSeconds(0, 0); return Math.max(0, (b - a) / 60000); }
   function me() { try { return JSON.parse(localStorage.getItem('mjm_user') || '{}') || {}; } catch (e) { return {}; } }
   async function req(method, path, body) {
     var res = await fetch(SURL + '/rest/v1/' + path, { method: method, headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY, 'Content-Type': 'application/json', 'Prefer': 'return=representation' }, body: body ? JSON.stringify(body) : undefined });
@@ -268,7 +271,7 @@
       var a = new Date(p.time_out), b = p.time_in ? new Date(p.time_in) : null;
       var waiting = !b && p.fix_status === 'pending' && p.fix_time_in;
       if (waiting) b = new Date(p.fix_time_in); // forgot I'm Back: the time they asked HR for
-      var mn = b ? (p.duration_minutes != null ? p.duration_minutes : (b - a) / 60000) : null;
+      var mn = b ? (p.duration_minutes != null ? p.duration_minutes : clockMin(a, b)) : null;
       var ch = mn != null ? charged(mn) : null;
       r.personal.push({ a: a, b: b, text: span(a, b) + (mn != null ? ' · ' + dur(mn) + (ch != null && ch !== mn ? ' (' + Math.round(ch / 60) + 'h charged)' : '') : '') + (p.reason ? ' · ' + p.reason : '') + (p.entry_type === 'backfilled' ? ' · 📝 logged later' : '')
         + (waiting ? ' · ⏳ Time In waiting for HR' : p.fix_status === 'approved' ? ' · ✓ Time In fixed by HR' : '') });
@@ -313,7 +316,8 @@
       if (mins(l[0]) < LUNCH_FROM || mins(l[0]) >= LUNCH_TO) flag('Lunch outside 11–2', ['lunch']);
       if (l[1]) {
         var m = (l[1] - l[0]) / 60000;
-        if (m > LUNCH_MIN) flag('Long lunch +' + Math.round(m - LUNCH_MIN) + ' min', ['lunch']);
+        var rm = Math.round(m); // judge the same whole minutes the report shows (90m 20s reads "1h 30m", within the limit)
+        if (rm > LUNCH_MIN) flag('Long lunch +' + (rm - LUNCH_MIN) + ' min', ['lunch']);
         else if (mins(l[1]) > LUNCH_TO) flag('Back from lunch after 2:00', ['lunch']);
       } else if (dayOver) flag('No back from lunch', ['lunch']);
     });
@@ -364,7 +368,7 @@
         else if (hl(r, 'out')) parts.push(red(true, 'No clock out'));
       }
       if (r.lunch.length) parts.push(red(hl(r, 'lunch'), 'Lunch ' + r.lunch.map(function (l) { return l[1] ? dur((l[1] - l[0]) / 60000) : 'from ' + clock(l[0]); }).join(' + ')));
-      if (r.personal.length) parts.push(red(hl(r, 'personal'), '🚶 Personal ' + r.personal.map(function (p) { return p.b ? dur((p.b - p.a) / 60000) : 'since ' + clock(p.a); }).join(' + ')));
+      if (r.personal.length) parts.push(red(hl(r, 'personal'), '🚶 Personal ' + r.personal.map(function (p) { return p.b ? dur(clockMin(p.a, p.b)) : 'since ' + clock(p.a); }).join(' + ')));
       if (r.work.length) parts.push(red(hl(r, 'work'), '💼 Work ' + r.work.map(function (w) { return w.b ? dur((w.b - w.a) / 60000) : 'since ' + clock(w.a); }).join(' + ')));
       if (r.worked != null) parts.push(dur(r.worked) + ' worked');
       var sub = parts.length ? parts.join(' · ') : esc(r.status === 'Not in' ? 'No clock-in, no leave in OPISPRO' : r.status === 'Not in yet' ? 'Not clocked in yet' : r.status === 'Estate trip' ? 'Estate trip' : r.status);
@@ -462,7 +466,7 @@
         if (f.text === 'Not in') t.notin++;
       });
       (((A.tctx.personal[r.day] || {})[r.email]) || []).forEach(function (p) {
-        if (p.time_in) t.personal += charged(p.duration_minutes != null ? p.duration_minutes : (new Date(p.time_in) - new Date(p.time_out)) / 60000);
+        if (p.time_in) t.personal += charged(p.duration_minutes != null ? p.duration_minutes : clockMin(p.time_out, p.time_in));
       });
     });
     function item(label, val, bad) { return '<span style="white-space:nowrap;' + (bad ? 'background:#F8D7D7;color:#8A1C1C;font-weight:700;border-radius:6px;padding:2px 7px;' : '') + '">' + label + ' <b>' + val + '</b></span>'; }
@@ -792,7 +796,7 @@
         if (f.text === 'Not in') t.notin++;
       });
       (((MY.ctx.personal[r.day] || {})[r.email]) || []).forEach(function (p) {
-        if (p.time_in) t.personal += charged(p.duration_minutes != null ? p.duration_minutes : (new Date(p.time_in) - new Date(p.time_out)) / 60000);
+        if (p.time_in) t.personal += charged(p.duration_minutes != null ? p.duration_minutes : clockMin(p.time_out, p.time_in));
       });
     });
     function tile(v, l, bad) { return '<div class="am-t' + (bad ? ' bad' : '') + '"><b>' + v + '</b><span>' + l + '</span></div>'; }
