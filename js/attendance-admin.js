@@ -313,7 +313,8 @@
       if (mins(l[0]) < LUNCH_FROM || mins(l[0]) >= LUNCH_TO) flag('Lunch outside 11–2', ['lunch']);
       if (l[1]) {
         var m = (l[1] - l[0]) / 60000;
-        if (m > LUNCH_MIN) flag('Long lunch +' + Math.round(m - LUNCH_MIN) + ' min', ['lunch']);
+        var rm = Math.round(m); // judge the same whole minutes the report shows (90m 20s reads "1h 30m", within the limit)
+        if (rm > LUNCH_MIN) flag('Long lunch +' + (rm - LUNCH_MIN) + ' min', ['lunch']);
         else if (mins(l[1]) > LUNCH_TO) flag('Back from lunch after 2:00', ['lunch']);
       } else if (dayOver) flag('No back from lunch', ['lunch']);
     });
