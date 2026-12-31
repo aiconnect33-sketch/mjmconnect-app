@@ -217,13 +217,11 @@ function bdRenderToday() {
 
   // On duty this month (Duty Roster, whoever is on duty today).
   document.getElementById('bd-duty-month').textContent = dt.toLocaleDateString('en-MY', { month: 'long' });
-  var faultyRoles = {};
-  (d.faultyRoles || []).forEach(function (r) { faultyRoles[r.name] = true; });
   var duty = (d.duty || []).map(function (r) { return { name: bdName(r.staff_email, r.staff_name), role: r.duty_role || 'Duty' }; });
   document.getElementById('bd-duty').innerHTML = d.duty === null ? bdEmpty('Could not load.')
     : duty.length ? duty.map(function (r) {
       return '<div class="bd-row">' + bdAv(r.name) + '<div class="bd-who"><div class="bd-nm">' + escHtml(r.name) + '</div><div class="bd-ds">'
-        + escHtml(r.role + (faultyRoles[r.role] ? ' · Faulty Complain' : '')) + '</div></div></div>';
+        + escHtml(r.role) + '</div></div></div>';
     }).join('') : bdEmpty('No duty set for this month.');
 }
 
