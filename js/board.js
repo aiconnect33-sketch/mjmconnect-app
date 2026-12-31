@@ -108,11 +108,10 @@ function bdLoad() {
   var profilesP = bdGet('profiles?select=email,full_name,role,ext,birth_day,birth_month,hide_birthday&order=full_name.asc&limit=1000')
     .catch(function () { return bdGet('profiles?select=email,full_name,role&order=full_name.asc&limit=1000'); })
     .catch(function () { return null; });
-  var leavesP = typeof fetchOpisproLeaves === 'function' ? fetchOpisproLeaves(today, 31).catch(function () { return null; }) : Promise.resolve(null);
+  var leavesP = typeof fetchOpisproLeaves === 'function' ? fetchOpisproLeaves(today, 1).catch(function () { return null; }) : Promise.resolve(null);
   var q = {
     profiles: profilesP,
     leaves: leavesP,
-    specials: bdSafe(bdGet('attendance_special_days?day=gte.' + today + '&day=lte.' + bdAddDays(today, 40) + '&select=day,kind'), []),
     trips: bdSafe(bdGet('estate_trips?trip_date=eq.' + today + '&order=staff_name.asc&limit=100'), null),
     timeoff: bdSafe(bdGet('time_off_records?time_in=is.null&time_out=gte.' + encodeURIComponent(dayStart) + '&time_out=lte.' + encodeURIComponent(nowIso) + '&select=staff_name,staff_email,time_out,entry_type&order=time_out.asc&limit=100'), null),
     work: bdSafe(bdGet('work_outings?time_in=is.null&time_out=gte.' + encodeURIComponent(dayStart) + '&time_out=lte.' + encodeURIComponent(nowIso) + '&select=staff_name,staff_email,time_out,back_by,rest_of_day,entry_type&order=time_out.asc&limit=100'), []),
@@ -138,22 +137,8 @@ function bdLoad() {
 }
 
 // ── 🏢 Office today ──
-// Next day they're in: skips Sundays, company days off and their own
-// full-day leave. Half days still count as back.
-function bdBackOn(user, today) {
-  var off = {};
-  (user.leaves || []).forEach(function (lv) { if (!lv.day_type || lv.day_type === 'FULL') off[lv.date] = true; });
-  var specials = {};
-  (BD.data.specials || []).forEach(function (s) { if (s.kind === 'day_off') specials[s.day] = true; });
-  var last = bdAddDays(today, 30);
-  for (var d = bdAddDays(today, 1); d <= last; d = bdAddDays(d, 1)) {
-    if (new Date(d + 'T00:00:00').getDay() === 0 || specials[d] || off[d]) continue;
-    return 'Back ' + bdDayLabel(d);
-  }
-  return 'Away until after ' + bdDayLabel(last);
-}
 function bdAwayCard(name, desc, tag, tagCls) {
-  return '<div class="bd-p">' + bdAv(name) + '<div class="bd-who"><div class="bd-nm">' + escHtml(name) + '</div><div class="bd-ds">' + escHtml(desc) + '</div></div>'
+  return '<div class="bd-p">' + bdAv(name) + '<div class="bd-who"><div class="bd-nm">' + escHtml(name) + '</div>' + (desc ? '<div class="bd-ds">' + escHtml(desc) + '</div>' : '') + '</div>'
     + (tag ? '<span class="bd-tag ' + tagCls + '">' + tag + '</span>' : '') + '</div>';
 }
 function bdRenderToday() {
@@ -170,11 +155,11 @@ function bdRenderToday() {
       + onLeave.map(function (x) {
         var lv = x.lv, dt = lv.day_type || 'FULL';
         seen[String(x.u.name).toLowerCase()] = true;
-        if (lv.leave_type === 'EVENT_DAY_OFF') return bdAwayCard(x.u.name, bdBackOn(x.u, today), '🏆 Event Day Off', 't-half');
+        if (lv.leave_type === 'EVENT_DAY_OFF') return bdAwayCard(x.u.name, '', '🏆 Event Day Off', 't-half');
         if (dt === 'AM') return bdAwayCard(x.u.name, 'In from 1:30 PM', 'Morning', 't-half');
         if (dt === 'PM') return bdAwayCard(x.u.name, 'Leaves at 12:00 PM', 'Afternoon', 't-half');
         if (dt === 'HOURLY') return bdAwayCard(x.u.name, 'Out part of the day', 'A few hours', 't-half');
-        return bdAwayCard(x.u.name, bdBackOn(x.u, today), 'Full day', 't-full');
+        return bdAwayCard(x.u.name, '', 'Full day', 't-full');
       }).join('') + '</div></div>';
   }
   var trips = (d.trips || []).map(function (t) { return { name: bdName(t.staff_email, t.staff_name), estate: t.estate_name }; });
