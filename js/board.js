@@ -143,11 +143,13 @@ function bdLoad() {
 function bdBackOn(user, today) {
   var off = {};
   (user.leaves || []).forEach(function (lv) { if (!lv.day_type || lv.day_type === 'FULL') off[lv.date] = true; });
+  // Same working days as Attendance: Mon–Sat, minus Company days off, plus make-up Working days.
   var specials = {};
-  (BD.data.specials || []).forEach(function (s) { if (s.kind === 'day_off') specials[s.day] = true; });
+  (BD.data.specials || []).forEach(function (s) { specials[s.day] = s.kind; });
   var last = bdAddDays(today, 30);
   for (var d = bdAddDays(today, 1); d <= last; d = bdAddDays(d, 1)) {
-    if (new Date(d + 'T00:00:00').getDay() === 0 || specials[d] || off[d]) continue;
+    var working = specials[d] === 'day_off' ? false : specials[d] === 'working' ? true : new Date(d + 'T00:00:00').getDay() !== 0;
+    if (!working || off[d]) continue;
     return 'Back ' + bdDayLabel(d);
   }
   return 'Away until after ' + bdDayLabel(last);
