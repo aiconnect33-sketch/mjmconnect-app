@@ -510,7 +510,7 @@ function initPendingApprovalPoll(email) {
           email: email, role: profile.role, name: profile.full_name,
           permissions: profile.permissions || null, opispro_location: profile.opispro_location
         }));
-        var dest = (profile.role === 'superadmin' || profile.role === 'hradmin') ? 'admin.html' : 'index.html';
+        var dest = (profile.role === 'superadmin' || profile.role === 'hradmin') ? 'admin.html' : profile.role === 'board' ? 'board.html' : 'index.html';
         window.location.replace(dest);
       }
     } catch (e) {} finally { checking = false; }
@@ -675,6 +675,32 @@ function initVersionCheck() {
   setInterval(checkForUpdate, 5 * 60 * 1000);
 }
 
+// 📺 The Event Hall TV signs in like anyone else and is approved as staff;
+// a Super Admin then sets it to "TV Board" in Manage Admins. Without this
+// the TV would sit on the staff app until someone signed it out and in
+// again. Checks this account's own role now and every minute while the app
+// is on screen, and moves to the board once it's 'board'. Nothing else
+// changes for normal staff.
+function initBoardRoleWatch() {
+  var u; try { u = JSON.parse(localStorage.getItem('mjm_user') || 'null'); } catch (e) { u = null; }
+  if (!u || !u.email || u.role === 'board') return;
+  function check() {
+    if (document.visibilityState === 'hidden') return;
+    fetch(SURL + '/rest/v1/profiles?email=eq.' + encodeURIComponent(u.email) + '&select=role,full_name,permissions,opispro_location',
+      { headers: { 'apikey': SKEY, 'Authorization': 'Bearer ' + SKEY } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (rows) {
+        var p = rows && rows[0];
+        if (!p || p.role !== 'board') return;
+        localStorage.setItem('mjm_user', JSON.stringify({ email: u.email, role: 'board', name: p.full_name, permissions: p.permissions || null, opispro_location: p.opispro_location }));
+        window.location.replace('board.html');
+      })
+      .catch(function () {});
+  }
+  setTimeout(check, 3000);
+  setInterval(check, 60 * 1000);
+}
+
 // ── DOMContentLoaded bootstrap ──
 window.addEventListener('DOMContentLoaded', function() {
   var rawEarly = localStorage.getItem('mjm_user');
@@ -686,6 +712,7 @@ window.addEventListener('DOMContentLoaded', function() {
   }
   initPullToRefresh();
   initVersionCheck();
+  initBoardRoleWatch();
   initHomeResetOnReturn();
   paintUserName();
   var dateEl = document.getElementById('greet-date-text');

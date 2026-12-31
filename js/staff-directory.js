@@ -103,8 +103,8 @@ async function sdLoad() {
   if (!SD.rows) el.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--text-secondary);text-align:center;padding:8px 0;">Loading…</div></div>';
   var rows = null;
   try {
-    rows = await sbGet('profiles', 'role=neq.pending&select=full_name,email,ext,birth_day,birth_month,hide_birthday&order=full_name.asc&limit=1000');
-    if (!Array.isArray(rows)) rows = await sbGet('profiles', 'role=neq.pending&select=full_name,email&order=full_name.asc&limit=1000'); // SQL not run yet
+    rows = await sbGet('profiles', 'role=not.in.(pending,board)&select=full_name,email,ext,birth_day,birth_month,hide_birthday&order=full_name.asc&limit=1000');
+    if (!Array.isArray(rows)) rows = await sbGet('profiles', 'role=not.in.(pending,board)&select=full_name,email&order=full_name.asc&limit=1000'); // SQL not run yet
   } catch (e) { rows = null; }
   if (!Array.isArray(rows)) { el.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--red-text);text-align:center;padding:8px 0;">Could not load the directory. Pull down to try again.</div></div>'; return; }
   SD.rows = rows.filter(function (r) { return r.email; });

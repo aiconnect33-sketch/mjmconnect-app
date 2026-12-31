@@ -16,6 +16,9 @@
       var role = JSON.parse(raw).role;
       if (role === 'superadmin' || role === 'hradmin') {
         window.location.replace('admin.html');
+      } else if (role === 'board') {
+        // 📺 the Event Hall TV account can only ever show the TV board.
+        window.location.replace('board.html');
       } else if (role === 'pending') {
         // Keep the Home layout below from being painted while core.js is
         // still downloading -- showPendingApprovalScreen() swaps in

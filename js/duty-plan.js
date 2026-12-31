@@ -285,7 +285,7 @@ async function dutyPlanOpen(role) {
   try {
     var both = await Promise.all([
       dpFetch('GET', 'duty_roles?select=name&order=name.asc'),
-      dpFetch('GET', 'profiles?role=neq.pending&order=full_name.asc&select=full_name,email&limit=500')
+      dpFetch('GET', 'profiles?role=not.in.(pending,board)&order=full_name.asc&select=full_name,email&limit=500')
     ]);
     dpRoles = (both[0] || []).map(function (r) { return r.name; });
     dpStaff = (both[1] || []).filter(function (p) { return p.full_name; }).map(function (p) { return { name: p.full_name, email: p.email || null }; });
