@@ -38,7 +38,7 @@ async function sdaLoad() {
   if (!el) return;
   if (!SDA.rows) el.innerHTML = '<div class="card"><div style="font-size:12px;color:var(--text3);text-align:center;padding:8px 0;">Loading…</div></div>';
   var rows;
-  try { rows = await sbFetch('GET', '/rest/v1/profiles?role=neq.pending&select=full_name,email,ext,birth_day,birth_month,hide_birthday&order=full_name.asc&limit=1000'); }
+  try { rows = await sbFetch('GET', '/rest/v1/profiles?role=not.in.(pending,board)&select=full_name,email,ext,birth_day,birth_month,hide_birthday&order=full_name.asc&limit=1000'); }
   catch (e) {
     el.innerHTML = '<div class="card" style="font-size:13px;line-height:1.5;"><b>Staff Directory isn’t set up yet.</b><br>Run <code>docs/staff-directory-birthday.sql</code> once in the Supabase SQL Editor, then open this page again.</div>';
     return;

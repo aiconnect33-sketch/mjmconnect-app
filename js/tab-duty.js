@@ -184,7 +184,7 @@ async function loadDutyStaffOptions(preserveName) {
   var sel = document.getElementById('duty-form-name');
   if (!sel) return;
   try {
-    var data = await sbGet('profiles', 'role=neq.pending&order=full_name.asc&select=full_name,email');
+    var data = await sbGet('profiles', 'role=not.in.(pending,board)&order=full_name.asc&select=full_name,email');
     dutyStaffOptions = (data || []).map(function(p){ return p.full_name; }).filter(Boolean);
     dutyStaffEmailMap = {};
     (data || []).forEach(function(p){ if (p.full_name) dutyStaffEmailMap[p.full_name] = p.email || null; });

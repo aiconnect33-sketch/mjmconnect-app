@@ -64,7 +64,7 @@ async function sacLoad() {
   box.innerHTML = '<div class="sa-head">Staff Activity<span class="sa-lock">🔒 Super Admin only</span></div><div class="sa-sub">Loading…</div>';
   var rows, subs = [];
   try {
-    rows = await sbFetch('GET', '/rest/v1/profiles?role=neq.pending&select=full_name,email,last_active_at,last_device&limit=1000');
+    rows = await sbFetch('GET', '/rest/v1/profiles?role=not.in.(pending,board)&select=full_name,email,last_active_at,last_device&limit=1000');
   } catch (e) {
     box.innerHTML = '<div class="sa-head">Staff Activity<span class="sa-lock">🔒 Super Admin only</span></div>'
       + '<div class="card" style="margin-top:12px;"><div style="font-size:13px;color:var(--text2);line-height:1.5;">Not set up yet. Run <b>docs/staff-activity.sql</b> once in the Supabase SQL Editor, then open this page again.</div></div>';

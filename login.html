@@ -19,7 +19,7 @@
     if (raw) {
       try {
         var role = JSON.parse(raw).role;
-        window.location.replace((role === 'superadmin' || role === 'hradmin') ? 'admin.html' : 'index.html');
+        window.location.replace((role === 'superadmin' || role === 'hradmin') ? 'admin.html' : role === 'board' ? 'board.html' : 'index.html');
       } catch (e) {}
     }
   })();
@@ -410,7 +410,8 @@ async function completeSignIn(data) {
         names.forEach(function(name) { caches.delete(name); });
       });
     }
-    var dest = (role === 'superadmin' || role === 'hradmin') ? 'admin.html' : 'index.html';
+    // 📺 role 'board' = the Event Hall TV account: only ever the TV board.
+    var dest = (role === 'superadmin' || role === 'hradmin') ? 'admin.html' : role === 'board' ? 'board.html' : 'index.html';
     window.location.replace(dest);
   } catch(e) {
     showSignInError('Connection error. Check your internet and try again.');

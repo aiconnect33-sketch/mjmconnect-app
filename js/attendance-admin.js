@@ -96,8 +96,10 @@
       b.innerHTML = '<div class="aa-card"><b>Attendance isn’t set up yet.</b><div class="aa-note" style="margin-top:6px;">Run <code>docs/attendance-schema.sql</code> in the Supabase SQL Editor, then reopen this screen.</div></div>';
       return;
     }
-    try { A.profiles = (await req('GET', 'profiles?select=email,full_name,opispro_user_id&order=full_name.asc&limit=500')) || []; }
-    catch (e) { try { A.profiles = (await req('GET', 'profiles?select=email,full_name&order=full_name.asc&limit=500')) || []; } catch (e2) { A.profiles = []; } }
+    try { A.profiles = (await req('GET', 'profiles?select=email,full_name,opispro_user_id,role&order=full_name.asc&limit=500')) || []; }
+    catch (e) { try { A.profiles = (await req('GET', 'profiles?select=email,full_name,role&order=full_name.asc&limit=500')) || []; } catch (e2) { A.profiles = []; } }
+    // 📺 the Event Hall TV account isn't staff: never in the report or tester picker.
+    A.profiles = A.profiles.filter(function (p) { return p.role !== 'board'; });
     try {
       var sp = (await req('GET', 'attendance_special_days?order=day.asc')) || [];
       A.specials = {}; sp.forEach(function (x) { A.specials[x.day] = x; });

@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="robots" content="noindex">
+<title>MJMConnect · Office today</title>
+<link rel="icon" href="icons/icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<!--
+  📺 Event Hall TV board (js/board.js). View only: nothing here can change
+  anything. Opened by the account whose role is 'board' (Manage Admins →
+  Assign Role → 📺 TV Board); admins can open it too, to preview.
+  Everything is laid out on a fixed 1920×1080 stage that is scaled to the
+  screen, so it looks the same on a Full HD or 4K TV.
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0B3D33; }
+  body { font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif; color: #10231D; -webkit-user-select: none; user-select: none; }
+  #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; background: #0B3D33; }
+
+  /* Top bar */
+  .bd-top { height: 120px; display: flex; align-items: center; padding: 0 56px; color: #fff; gap: 28px; }
+  .bd-logo { width: 72px; height: 72px; border-radius: 18px; background: #2BB58C; display: flex; align-items: center; justify-content: center; font-size: 38px; }
+  .bd-ttl { flex: 1; min-width: 0; }
+  .bd-ttl .a { font-size: 24px; font-weight: 600; opacity: .75; letter-spacing: .5px; text-transform: uppercase; }
+  .bd-ttl .b { font-size: 46px; font-weight: 800; margin-top: 2px; white-space: nowrap; }
+  .bd-preview { font-size: 18px; font-weight: 800; background: #F4B740; color: #3B2A00; border-radius: 10px; padding: 6px 12px; margin-left: 14px; vertical-align: middle; }
+  .bd-clock { font-size: 76px; font-weight: 800; line-height: 1; letter-spacing: -2px; white-space: nowrap; }
+
+  /* Pages */
+  .bd-page { display: none; position: absolute; left: 56px; right: 56px; top: 120px; height: 700px; }
+  .bd-page.on { display: grid; }
+  #pg-today { grid-template-columns: 1.62fr 1fr; gap: 28px; }
+  .bd-panel { background: #fff; border-radius: 28px; padding: 24px 32px; overflow: hidden; min-height: 0; display: flex; flex-direction: column; }
+  .bd-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; flex: 1; overscroll-behavior: contain; }
+  .bd-scroll::-webkit-scrollbar { width: 10px; } .bd-scroll::-webkit-scrollbar-thumb { background: #D5DEDA; border-radius: 6px; }
+  .bd-ph { display: flex; align-items: baseline; gap: 18px; margin-bottom: 12px; flex-shrink: 0; }
+  .bd-ph h2 { font-size: 34px; font-weight: 800; }
+  .bd-ph .n { font-size: 34px; font-weight: 800; color: #C0392B; }
+  .bd-ph .sub { font-size: 21px; color: #6B7C76; margin-left: auto; white-space: nowrap; }
+  .bd-ph .sub b { color: #10231D; }
+  .bd-empty { font-size: 24px; color: #8A9A94; padding: 18px 2px; }
+
+  /* People cards */
+  .bd-grp { margin-bottom: 14px; }
+  .bd-gh { font-size: 20px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; margin-bottom: 8px; }
+  .bd-people { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 14px; }
+  .bd-p { display: flex; align-items: center; gap: 16px; background: #F4F7F6; border-radius: 18px; padding: 9px 14px; min-width: 0; }
+  .bd-av { width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 19px; font-weight: 800; flex-shrink: 0; }
+  .bd-who { min-width: 0; flex: 1; }
+  .bd-nm { font-size: 25px; font-weight: 700; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bd-ds { font-size: 18px; color: #5B6B65; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bd-tag { font-size: 17px; font-weight: 800; border-radius: 8px; padding: 3px 9px; flex-shrink: 0; white-space: nowrap; }
+  .t-full { background: #EDE7FB; color: #5B3FB8; } .t-half { background: #FFF3D6; color: #8A6400; }
+  .g-leave { color: #5B3FB8; } .g-trip { color: #B5562B; }
+
+  /* Right column */
+  .bd-right { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .bd-sm { padding: 15px 30px; }
+  .bd-sm .bd-ph { margin-bottom: 4px; } .bd-sm h2 { font-size: 26px; } .bd-sm .n { font-size: 26px; color: #1F63B0; }
+  .bd-row { display: flex; align-items: center; gap: 14px; padding: 6px 0; border-top: 1px solid #E6ECE9; min-width: 0; }
+  .bd-row .bd-av { width: 44px; height: 44px; font-size: 17px; }
+  .bd-row .bd-nm { font-size: 22px; } .bd-row .bd-ds { font-size: 17px; }
+  .bd-row .em { font-size: 30px; width: 44px; text-align: center; flex-shrink: 0; }
+  .bd-when { margin-left: auto; text-align: right; font-size: 19px; font-weight: 700; color: #0F6E5C; flex-shrink: 0; line-height: 1.2; }
+  .bd-more { font-size: 18px; color: #6B7C76; padding-top: 4px; font-weight: 600; }
+
+  /* Faulty Complain */
+  .bd-chips { display: flex; gap: 12px; margin-bottom: 14px; flex-shrink: 0; }
+  .bd-chip { font-size: 22px; font-weight: 700; border-radius: 14px; padding: 12px 22px; background: #F0F3F2; color: #3E5B51; cursor: pointer; }
+  .bd-chip.on { background: #0F6E5C; color: #fff; }
+  .bd-fc { display: flex; align-items: center; gap: 20px; padding: 14px 4px; border-top: 1px solid #E6ECE9; }
+  .bd-fc .ic { width: 64px; height: 64px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 32px; flex-shrink: 0; background: #F0F3F2; }
+  .bd-fc .bd-nm { white-space: normal; }
+  .bd-fc .bd-ds { white-space: normal; }
+  .bd-fc.done { opacity: .55; }
+  .bd-st { font-size: 20px; font-weight: 800; border-radius: 10px; padding: 6px 14px; flex-shrink: 0; }
+  .s-open { background: #FDE2E0; color: #B3261E; } .s-prog { background: #FFF3D6; color: #8A6400; } .s-done { background: #E1F5EE; color: #0F6E5C; }
+
+  /* Staff Directory */
+  .bd-az { display: grid; grid-template-columns: repeat(13, 1fr); gap: 10px; margin-bottom: 18px; flex-shrink: 0; }
+  .bd-az div { height: 66px; border-radius: 14px; background: #F0F3F2; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 800; color: #3E5B51; cursor: pointer; }
+  .bd-az div.on { background: #0F6E5C; color: #fff; }
+  .bd-az div.off { opacity: .3; pointer-events: none; }
+  .bd-ext { margin-left: auto; font-size: 40px; font-weight: 800; color: #0F6E5C; flex-shrink: 0; text-align: right; line-height: 1; }
+  .bd-ext small { display: block; font-size: 16px; color: #6B7C76; font-weight: 700; letter-spacing: .5px; margin-bottom: 4px; }
+  .bd-ext.no { font-size: 20px; color: #9AABA3; font-weight: 600; }
+  .bd-ext.ph { font-size: 28px; }
+
+  /* Events / Bookings */
+  .bd-ev { display: flex; align-items: center; gap: 22px; padding: 14px 4px; border-top: 1px solid #E6ECE9; }
+  .bd-date { width: 92px; height: 92px; border-radius: 18px; background: #EEEDFE; color: #534AB7; display: flex; flex-direction: column; align-items: center; justify-content: center; flex-shrink: 0; }
+  .bd-date .d { font-size: 38px; font-weight: 800; line-height: 1; } .bd-date .m { font-size: 18px; font-weight: 800; text-transform: uppercase; margin-top: 4px; }
+  .bd-date.today { background: #0F6E5C; color: #fff; }
+  .bd-ev .bd-nm, .bd-ev .bd-ds { white-space: normal; }
+  #pg-book { grid-template-columns: 1fr 1fr; gap: 28px; }
+  .bd-bk { padding: 12px 4px; border-top: 1px solid #E6ECE9; }
+  .bd-bk .h { display: flex; align-items: center; gap: 14px; }
+  .bd-bk .tm { margin-left: auto; font-size: 21px; font-weight: 800; color: #0F6E5C; flex-shrink: 0; }
+
+  /* Announcement strip */
+  .bd-tick { position: absolute; left: 56px; right: 56px; bottom: 132px; height: 84px; background: #FFF4CC; border-radius: 22px; padding: 0 26px 0 14px; display: flex; align-items: center; gap: 22px; box-shadow: 0 0 0 3px #F4B740 inset; cursor: pointer; overflow: hidden; }
+  .bd-tick .b { background: #F4B740; color: #3B2A00; font-weight: 800; font-size: 22px; border-radius: 14px; padding: 12px 18px; flex-shrink: 0; white-space: nowrap; }
+  .bd-tick .m { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 31px; font-weight: 700; color: #3B2A00; }
+  .bd-tick .m .in { display: inline-block; white-space: nowrap; }
+  .bd-tick .m .in.run { animation: bd-marquee linear infinite; }
+  .bd-tick .sep { color: #B08A2A; margin: 0 26px; }
+  .bd-tick.none { display: none; }
+  @keyframes bd-marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+
+  /* Tabs */
+  .bd-tabs { position: absolute; left: 0; right: 0; bottom: 0; height: 118px; background: #082E26; display: flex; gap: 14px; padding: 16px 56px; }
+  .bd-tab { flex: 1; border-radius: 20px; display: flex; align-items: center; justify-content: center; gap: 14px; color: #CFE5DD; font-size: 27px; font-weight: 700; background: rgba(255,255,255,.06); cursor: pointer; }
+  .bd-tab .i { font-size: 34px; }
+  .bd-tab.on { background: #fff; color: #0B3D33; }
+
+  /* Full announcements (tap the strip) */
+  #bd-ann { position: absolute; inset: 0; background: rgba(4,28,23,.72); display: none; align-items: center; justify-content: center; z-index: 5; }
+  #bd-ann.on { display: flex; }
+  #bd-ann .box { width: 1400px; max-height: 860px; background: #fff; border-radius: 28px; padding: 30px 40px; display: flex; flex-direction: column; }
+  #bd-ann .x { margin-left: auto; font-size: 24px; font-weight: 800; background: #F0F3F2; border-radius: 14px; padding: 12px 22px; cursor: pointer; }
+  .bd-an { padding: 18px 0; border-top: 1px solid #E6ECE9; }
+  .bd-an .t { font-size: 32px; font-weight: 800; } .bd-an .d { font-size: 19px; color: #6B7C76; margin-top: 4px; }
+  .bd-an .bdy { font-size: 25px; line-height: 1.45; margin-top: 10px; white-space: pre-wrap; color: #243B33; -webkit-user-select: text; user-select: text; }
+
+  #bd-msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; color: #fff; font-size: 34px; font-weight: 700; text-align: center; padding: 80px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="bd-top">
+    <div class="bd-logo">🏢</div>
+    <div class="bd-ttl"><div class="a">MJMConnect · Office today</div><div class="b"><span id="bd-date"></span><span id="bd-preview" class="bd-preview" style="display:none;">Preview</span></div></div>
+    <div class="bd-clock" id="bd-clock"></div>
+  </div>
+
+  <div class="bd-page on" id="pg-today">
+    <div class="bd-panel">
+      <div class="bd-ph"><h2>Not in the office today</h2><span class="n" id="bd-away-n"></span><span class="sub" id="bd-updated"></span></div>
+      <div class="bd-scroll" id="bd-away"></div>
+    </div>
+    <div class="bd-right">
+      <div class="bd-panel bd-sm" style="flex:0 1 auto;max-height:250px;min-height:120px;">
+        <div class="bd-ph"><h2>💼 Out right now</h2><span class="n" id="bd-out-n"></span></div>
+        <div class="bd-scroll" id="bd-out"></div>
+      </div>
+      <div class="bd-panel bd-sm" style="flex:0 0 auto;">
+        <div class="bd-ph"><h2>📅 Today &amp; coming up</h2></div>
+        <div id="bd-coming"></div>
+      </div>
+      <div class="bd-panel bd-sm" style="flex:1 1 0;min-height:150px;">
+        <div class="bd-ph"><h2>🛠️ On duty this month</h2><span class="sub" id="bd-duty-month" style="font-size:19px;"></span></div>
+        <div class="bd-scroll" id="bd-duty"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bd-page" id="pg-faulty" style="grid-template-columns:1fr;">
+    <div class="bd-panel">
+      <div class="bd-ph"><h2>🛠️ Faulty Complain</h2><span class="sub" id="bd-fc-duty"></span></div>
+      <div class="bd-chips" id="bd-fc-chips"></div>
+      <div class="bd-scroll" id="bd-fc"></div>
+    </div>
+  </div>
+
+  <div class="bd-page" id="pg-dir" style="grid-template-columns:1fr;">
+    <div class="bd-panel">
+      <div class="bd-ph"><h2>📇 Staff Directory</h2><span class="sub">Tap a letter</span></div>
+      <div class="bd-az" id="bd-az"></div>
+      <div class="bd-scroll" id="bd-dir"></div>
+    </div>
+  </div>
+
+  <div class="bd-page" id="pg-events" style="grid-template-columns:1fr;">
+    <div class="bd-panel">
+      <div class="bd-ph"><h2>📅 Events</h2><span class="sub">All upcoming</span></div>
+      <div class="bd-scroll" id="bd-events"></div>
+    </div>
+  </div>
+
+  <div class="bd-page" id="pg-book">
+    <div class="bd-panel"><div class="bd-ph"><h2>🚗 Cars today</h2></div><div class="bd-scroll" id="bd-cars"></div></div>
+    <div class="bd-panel"><div class="bd-ph"><h2>🚪 Rooms today</h2></div><div class="bd-scroll" id="bd-rooms"></div></div>
+  </div>
+
+  <div class="bd-tick none" id="bd-tick" onclick="bdOpenAnn()"><div class="b">📢 ANNOUNCEMENT</div><div class="m"><span class="in" id="bd-tick-in"></span></div></div>
+
+  <div class="bd-tabs" id="bd-tabs">
+    <div class="bd-tab on" data-t="today" onclick="bdTab('today')"><span class="i">🏢</span>Office today</div>
+    <div class="bd-tab" data-t="faulty" onclick="bdTab('faulty')"><span class="i">🛠️</span>Faulty Complain</div>
+    <div class="bd-tab" data-t="dir" onclick="bdTab('dir')"><span class="i">📇</span>Staff Directory</div>
+    <div class="bd-tab" data-t="events" onclick="bdTab('events')"><span class="i">📅</span>Events</div>
+    <div class="bd-tab" data-t="book" onclick="bdTab('book')"><span class="i">🚗</span>Bookings today</div>
+  </div>
+
+  <div id="bd-ann" onclick="if (event.target === this) bdCloseAnn()">
+    <div class="box">
+      <div class="bd-ph"><h2>📢 Announcements · last 7 days</h2><span class="x" onclick="bdCloseAnn()">✕ Close</span></div>
+      <div class="bd-scroll" id="bd-ann-list"></div>
+    </div>
+  </div>
+  <div id="bd-msg"></div>
+</div>
+<script src="js/tab-leave.js"></script>
+<script src="js/board.js"></script>
+</body>
+</html>

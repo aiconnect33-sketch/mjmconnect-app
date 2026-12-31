@@ -212,6 +212,8 @@ window.addEventListener('DOMContentLoaded', async function() {
   var stored = localStorage.getItem('mjm_user');
   if (!stored) { window.location.replace('login.html'); return; }
   user = JSON.parse(stored);
+  // 📺 the Event Hall TV account has no profile: it only shows the TV board.
+  if (user.role === 'board') { window.location.replace('board.html'); return; }
 
   // Set display
   var name  = user.name  || user.email.split('@')[0];

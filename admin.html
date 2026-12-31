@@ -1299,7 +1299,7 @@ html, body {
     }
     var user = JSON.parse(raw);
     if (user.role !== 'hradmin' && user.role !== 'superadmin') {
-      window.location.replace('index.html');
+      window.location.replace(user.role === 'board' ? 'board.html' : 'index.html');
     }
   })();
 </script>
@@ -2728,6 +2728,7 @@ html, body {
             <select class="form-select" id="assign-role">
               <option value="hradmin">HR Admin — can manage announcements, leave, duty &amp; invite staff</option>
               <option value="staff">Staff — view only access</option>
+              <option value="board">📺 TV Board — display only (Event Hall screen)</option>
             </select>
           </div>
         </div>
@@ -3512,7 +3513,7 @@ html, body {
     document.getElementById('duty-staff-search').value = '';
     document.getElementById('duty-staff-dropdown').style.display = 'none';
     try {
-      var data = await sbFetch('GET', '/rest/v1/profiles?role=neq.pending&order=full_name.asc&select=id,full_name,email&limit=200');
+      var data = await sbFetch('GET', '/rest/v1/profiles?role=not.in.(pending,board)&order=full_name.asc&select=id,full_name,email&limit=200');
       if (data && data.length) {
         dutyStaffAll = data.map(function(s){ return s.full_name; });
         data.forEach(function(s){ dutyStaffEmailMap[s.full_name] = s.email || null; });
@@ -3805,12 +3806,14 @@ html, body {
   var ROLE_LABELS = {
     superadmin: 'Super Admin',
     hradmin:    'HR Admin',
-    staff:      'Staff'
+    staff:      'Staff',
+    board:      '📺 TV Board'
   };
   var ROLE_BADGE = {
     superadmin: 'b-purple',
     hradmin:    'b-blue',
-    staff:      'b-green'
+    staff:      'b-green',
+    board:      'b-amber'
   };
   var AV_COLORS = ['av-g','av-b','av-a','av-c','av-p','av-r'];
 
@@ -3864,7 +3867,9 @@ html, body {
     };
 
     // Render admins list (superadmin + hradmin)
-    var admins = list.filter(u => u.role === 'superadmin' || u.role === 'hradmin').sort(byName);
+    // The 📺 TV Board account is listed here too, so it's clear which email
+    // is the Event Hall screen (Remove sets it back to Staff).
+    var admins = list.filter(u => u.role === 'superadmin' || u.role === 'hradmin' || u.role === 'board').sort(byName);
     var adminsEl = document.getElementById('admins-list');
     var adminsEmpty = document.getElementById('admins-empty');
     if (adminsEl) {
@@ -3879,7 +3884,7 @@ html, body {
           var isSelf = u.email === user.email;
           var canRemove = user.role === 'superadmin' && !isSelf && u.role !== 'superadmin';
           var removeBtn = canRemove
-            ? '<div class="btn-icon danger" onclick="demoteToStaff(\'' + escJsAttr(u.email) + '\')" title="Remove admin access"><i class="ti ti-user-minus"></i></div>'
+            ? '<div class="btn-icon danger" onclick="demoteToStaff(\'' + escJsAttr(u.email) + '\')" title="' + (u.role === 'board' ? 'Stop using as the TV board' : 'Remove admin access') + '"><i class="ti ti-user-minus"></i></div>'
             : '';
           var selfTag = isSelf ? ' <span style="font-size:10px;color:var(--text3);">(you)</span>' : '';
           return '<div class="person-row set-row" data-q="' + escHtml(((u.name || '') + ' ' + (u.email || '')).toLowerCase()) + '">'
@@ -4196,10 +4201,13 @@ html, body {
   }
 
   function demoteToStaff(email) {
-    if (!confirm('Remove admin access from this person? They will become a regular staff member.')) return;
     var list = getStaffList();
     var idx  = list.findIndex(u => u.email.toLowerCase() === email.toLowerCase());
     if (idx === -1) return;
+    var isBoard = list[idx].role === 'board';
+    if (!confirm(isBoard
+      ? 'Stop using this account as the Event Hall TV board? It will become a regular staff account.'
+      : 'Remove admin access from this person? They will become a regular staff member.')) return;
     list[idx].role = 'staff';
     saveStaffList(list);
     syncRoleToDb(list[idx].email, 'staff').catch(function(){
@@ -8001,7 +8009,7 @@ html, body {
   async function loadEdoStaffDropdown() {
     edoStaffAll = [];
     try {
-      var data = await sbFetch('GET', '/rest/v1/profiles?role=neq.pending&order=full_name.asc&select=id,full_name,email&limit=200');
+      var data = await sbFetch('GET', '/rest/v1/profiles?role=not.in.(pending,board)&order=full_name.asc&select=id,full_name,email&limit=200');
       if (data && data.length) edoStaffAll = data.map(function (s) { return { name: s.full_name, email: s.email }; });
     } catch (e) {}
   }
