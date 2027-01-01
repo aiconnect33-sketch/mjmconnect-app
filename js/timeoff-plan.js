@@ -164,7 +164,20 @@ function tpFormChanged(page) {
   go.style.background = bg;
   if (hint) { hint.textContent = text; hint.style.color = color; hint.style.display = text ? 'block' : 'none'; }
 }
+// Time Out Now / Plan says "Starting…" and ignores more taps until done, so
+// a double tap can't save two records.
+var TP_SUBMITTING = false;
 async function tpSubmit(page) {
+  if (TP_SUBMITTING) return;
+  TP_SUBMITTING = true;
+  var go = document.getElementById(TP_PAGE[page].ids.go), label = go ? go.textContent : '';
+  if (go) { go.disabled = true; go.textContent = 'Starting…'; }
+  try { return await tpSubmitOnce(page); } finally {
+    TP_SUBMITTING = false;
+    if (go && go.isConnected) { go.disabled = false; go.textContent = label; }
+  }
+}
+async function tpSubmitOnce(page) {
   var P = TP_PAGE[page], ids = P.ids;
   var reasonEl = document.getElementById(ids.reason);
   var reason = reasonEl ? reasonEl.value.trim() : '';

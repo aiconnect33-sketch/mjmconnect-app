@@ -8606,7 +8606,14 @@ html, body {
     await adminStartTimeOff(d);
   }
 
+  // One Time Out at a time (see startTimeOff in js/tab-timeoff.js).
+  var ADMIN_TIMEOFF_STARTING = false;
   async function adminStartTimeOff(timeOutDate) {
+    if (ADMIN_TIMEOFF_STARTING) return;
+    ADMIN_TIMEOFF_STARTING = true;
+    try { return await adminStartTimeOffOnce(timeOutDate); } finally { ADMIN_TIMEOFF_STARTING = false; }
+  }
+  async function adminStartTimeOffOnce(timeOutDate) {
     if (adminTimeoffNotLiveYet()) { alert(ADMIN_TIMEOFF_NOT_LIVE_MSG); return; }
     if (typeof attGuardLeave === 'function' && !(await attGuardLeave())) return; // on lunch: see js/attendance.js
     var me = JSON.parse(localStorage.getItem('mjm_user') || '{}');

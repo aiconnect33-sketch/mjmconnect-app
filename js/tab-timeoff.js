@@ -1038,7 +1038,16 @@ async function timeOutAtCustomTime() {
   await startTimeOff(d);
 }
 
+// One Time Out at a time: a double tap (or a second tap while the checks
+// run) would otherwise pass the "already out?" check twice and save two
+// records.
+var TIMEOFF_STARTING = false;
 async function startTimeOff(timeOutDate) {
+  if (TIMEOFF_STARTING) return;
+  TIMEOFF_STARTING = true;
+  try { return await startTimeOffOnce(timeOutDate); } finally { TIMEOFF_STARTING = false; }
+}
+async function startTimeOffOnce(timeOutDate) {
   if (timeoffNotLiveYet()) { alert(TIMEOFF_NOT_LIVE_MSG); return; }
   if (typeof attGuardLeave === 'function' && !(await attGuardLeave())) return; // on lunch: see js/attendance.js
   var me = timeOffMe();
