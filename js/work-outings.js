@@ -724,7 +724,19 @@ var WO_NOT_SET_UP = 'Planning ahead and Back by aren\'t switched on yet.' + '\n\
 
 // The one button: a later date/time is planned (starts by itself), now or
 // earlier today starts the outing straight away.
+// The 💼 Time Out button says "Starting…" and ignores more taps until done.
+var WO_SUBMITTING = false;
 async function woSubmitNew() {
+  if (WO_SUBMITTING) return;
+  WO_SUBMITTING = true;
+  var btn = document.getElementById('wo-go-btn'), label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Starting…'; }
+  try { return await woSubmitNewOnce(); } finally {
+    WO_SUBMITTING = false;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+async function woSubmitNewOnce() {
   var d = woNewTimeOut();
   if (!d) { alert('Please choose a date and time.'); return; }
   if (localDateStr(d) < localDateStr()) { alert('Please pick today or a later day.'); return; }
@@ -842,7 +854,14 @@ async function woHasOpenPersonal(email) {
   } catch (e) { return false; }
 }
 
+// One Time Out for Work at a time (see startTimeOff in js/tab-timeoff.js).
+var WO_STARTING = false;
 async function woStart(timeOutDate) {
+  if (WO_STARTING) return;
+  WO_STARTING = true;
+  try { return await woStartOnce(timeOutDate); } finally { WO_STARTING = false; }
+}
+async function woStartOnce(timeOutDate) {
   var me = woMe();
   if (!me.email) return;
   if (typeof attGuardLeave === 'function' && !(await attGuardLeave())) return; // on lunch: see js/attendance.js
