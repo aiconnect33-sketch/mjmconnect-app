@@ -845,6 +845,7 @@ async function woHasOpenPersonal(email) {
 async function woStart(timeOutDate) {
   var me = woMe();
   if (!me.email) return;
+  if (typeof attGuardLeave === 'function' && !(await attGuardLeave())) return; // on lunch: see js/attendance.js
   var el = document.getElementById('wo-purpose');
   var purpose = el ? el.value.trim() : '';
   if (!purpose) { alert('Please say where you\'re going and what for.'); return; }

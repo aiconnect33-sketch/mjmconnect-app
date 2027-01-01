@@ -613,7 +613,7 @@
       try {
         await finishOffice(kind, r, { status: 'ok', reason: 'Estate trip' });
         done(title + ' · ' + clock(new Date()), '🚙 Estate trip · ' + (ATT.estate.estate_name || '') + (r.distance_m != null ? ' · ' + fmtDist(r.distance_m) + ' from the office' : ''));
-      } catch (e) { sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
+      } catch (e) { if (e && e.cancelled) return; sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
       return;
     }
     if (r.location === 'office') {
@@ -621,7 +621,7 @@
         await finishOffice(kind, r, Object.assign({ status: 'ok' }, leaveNote(kind)));
         ATT.tries[kind] = 0;
         done(title + ' · ' + clock(new Date()), locText(r));
-      } catch (e) { sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
+      } catch (e) { if (e && e.cancelled) return; sheet('<h4>Couldn’t save</h4><p>Please check your internet connection and try again.</p><button class="att-btn" onclick="attClose()">OK</button>'); }
       return;
     }
     ATT.tries[kind] = (ATT.tries[kind] || 0) + 1;
@@ -655,13 +655,15 @@
       await finishOffice(kind, { location: lastTry.error ? 'unknown' : 'unclear', distance_m: lastTry.distance_m, accuracy_m: lastTry.accuracy_m }, { status: 'pending', reason: reason, tries: ATT.lastTries || [] });
       ATT.tries[kind] = 0; ATT.lastTries = [];
       sheet('<div class="att-res pend"><div class="big">⏳</div><div><b>' + esc(title) + ' ' + clock(new Date()) + ' · waiting for HR</b><span>“' + esc(reason) + '”</span></div></div><p>You can carry on with your day. HR will confirm it.</p><button class="att-btn" onclick="attClose()">OK</button>');
-    } catch (e) { alert('Could not send to HR. Please try again.'); }
+    } catch (e) { if (e && e.cancelled) return; alert('Could not send to HR. Please try again.'); }
   };
   // Save the event, and for "I'm back" end the open outing too.
   async function finishOffice(kind, r, extra) {
     if (kind === 'back') {
+      // The Time In remark box comes next: don't leave this sheet on top of it.
+      closeSheet();
       var ok = await endOpenOuting();
-      if (!ok) throw new Error('outing not ended');
+      if (!ok) { var c = new Error('outing not ended'); c.cancelled = true; throw c; } // e.g. Cancel on the remark box
     }
     await record(kind, r, extra);
     computeState(); render();
@@ -745,11 +747,28 @@
     needOffice('back', 'I’m back');
     return false;
   };
+  // Time Out on the Time Off / 💼 Work screens while on lunch: the round
+  // button only offers Back from lunch, so these screens follow the same
+  // rule instead of starting an outing the round button doesn't know about.
+  // Returns true when the Time Out may go ahead.
+  window.attGuardLeave = async function () {
+    if (ATT.state === 'hidden') return true;
+    try { await load(); } catch (e) { return true; }
+    if (ATT.state !== 'lunch') return true;
+    var o = lunchOut(), backBy = new Date(new Date(o.at).getTime() + LUNCH_MIN * 60000);
+    sheet('<h4>🍽 You’re on lunch</h4><p>Back by <b>' + clock(backBy) + '</b>. Tap the round <b>Back</b> button when you’re back from lunch. If you need to go out again after that, Time Out here.</p>'
+      + '<button class="att-btn" onclick="attClose()">OK</button>');
+    return false;
+  };
   window.attSwitch = async function (kind) {
     ATT.busy = true; checking('Switching');
     var r = await checkLocation(8000); // recorded, never blocks
     ATT.busy = false; closeSheet();
-    var ok = await endOpenOuting();
+    // Straight to lunch: the Time Off / Out for Work ends with the remark
+    // "Straight to lunch" (shown with its back-by time), no remark box.
+    if (kind === 'switch_lunch') window.tiPresetRemark = typeof TI_STRAIGHT_TO_LUNCH === 'string' ? TI_STRAIGHT_TO_LUNCH : 'Straight to lunch';
+    var ok;
+    try { ok = await endOpenOuting(); } finally { window.tiPresetRemark = null; }
     if (!ok) return;
     if (kind !== 'switch_lunch') {
       // The new outing is recorded at its Time Out on the form, with this

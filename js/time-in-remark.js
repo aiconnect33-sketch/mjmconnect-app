@@ -41,12 +41,13 @@ var TI_REMARK_MAX = 100;
   (document.head || document.documentElement).appendChild(s);
 })();
 
-function tiClock(d) { return d.toLocaleTimeString('en-MY', { hour: 'numeric', minute: '2-digit' }); }
+function tiClock(d) { return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); } // 2:13 PM, like the rest of the app
 
-// Lunch is flexible from 11am to 2pm and at most 1h 30m. When a remark
-// mentions lunch, the app works out "be back before": 1h 30m after Time
-// In, but never later than 2pm. Null if it isn't about lunch, or if Time
-// In is already 2pm or later (lunch time is over).
+// Lunch starts between 11am and 2pm and lasts at most 1h 30m -- the same
+// rule as the round button (js/attendance.js). When a remark mentions
+// lunch, the app works out "back by": 1h 30m after Time In. Null if it
+// isn't about lunch, or if Time In is already 2pm or later (lunch time is
+// over).
 var TI_LUNCH_END_HOUR = 14;
 // Does the remark mean lunch? Forgiving of slips: punctuation or a space
 // inside the word ("lun.ch", "lun ch"), "lunchtime", and one wrong,
@@ -84,28 +85,37 @@ function tiLunchBackBy(remark, timeIn) {
   var t = new Date(timeIn);
   var end = new Date(t); end.setHours(TI_LUNCH_END_HOUR, 0, 0, 0);
   if (t >= end) return null;
-  var back = new Date(t.getTime() + TI_LUNCH_MAX_MIN * 60000);
-  return back > end ? end : back;
+  return new Date(t.getTime() + TI_LUNCH_MAX_MIN * 60000);
 }
 
-// The remark as shown to others, e.g. "Going straight to lunch · be back
-// before 1:00 pm".
+// The remark as shown to others, e.g. "Going straight to lunch · back by
+// 1:00 pm".
 function tiNoteHtml(r) {
   var back = tiLunchBackBy(r.time_in_remark, r.time_in);
-  return escHtml(r.time_in_remark) + (back ? ' · <b>be back before ' + escHtml(tiClock(back)) + '</b>' : '');
+  return escHtml(r.time_in_remark) + (back ? ' · <b>back by ' + escHtml(tiClock(back)) + '</b>' : '');
 }
 
 function tiUpdateHint() {
   var box = document.getElementById('ti-remark'), hint = document.getElementById('ti-hint');
   if (!box || !hint) return;
   var back = tiLunchBackBy(box.value, new Date());
-  hint.innerHTML = back ? '🍽 Others will see: <b>be back before ' + escHtml(tiClock(back)) + '</b>' : '';
+  hint.innerHTML = back ? '🍽 Others will see: <b>back by ' + escHtml(tiClock(back)) + '</b>' : '';
   hint.style.display = back ? 'block' : 'none';
 }
+
+// Set by the round button's "Going for lunch from here" (js/attendance.js):
+// the outing ends with this remark and the box isn't shown.
+var TI_STRAIGHT_TO_LUNCH = 'Straight to lunch';
+window.tiPresetRemark = null;
 
 // Opens the "Time In at 11:30 AM" box. Resolves with the remark ('' when
 // left empty) once Time In is tapped, or null if cancelled.
 function tiAskRemark() {
+  if (typeof window.tiPresetRemark === 'string') {
+    var preset = window.tiPresetRemark;
+    window.tiPresetRemark = null;
+    return Promise.resolve(preset);
+  }
   return new Promise(function (resolve) {
     var old = document.getElementById('ti-overlay');
     if (old) old.remove();
@@ -154,8 +164,8 @@ async function tiPatchWithRemark(patchFn, patch, remark) {
   }
 }
 
-// The amber "📝 remark" line under a record.
+// The amber "📝 remark" line under a record (🍽 when it's about lunch).
 function tiRemarkLineHtml(r) {
   if (!r || !r.time_in_remark) return '';
-  return '<div class="ti-remark-line">📝 ' + tiNoteHtml(r) + '</div>';
+  return '<div class="ti-remark-line">' + (tiLunchBackBy(r.time_in_remark, r.time_in) ? '🍽 ' : '📝 ') + tiNoteHtml(r) + '</div>';
 }
