@@ -6599,7 +6599,7 @@ html, body {
             + ' → ' + (r.time_in ? fcDateTime(r.time_in).split(', ')[1] : 'still out');
           var charge = torTripCounts(r) ? ' · <b>' + fmtTimeOffChargedHours(timeoffRecordChargedMinutes(r)) + ' charged</b>' : '';
           html += '<tr class="tor-staff-trips"><td colspan="' + cols + '">' + when + ' · ' + escHtml(r.reason || '') + charge + ' ' + torStatusBadge(r)
-            + (r.time_in_remark ? ' <span style="color:#854F0B;font-weight:600;">· 📝 ' + escHtml(r.time_in_remark) + '</span>' : '') + '</td></tr>';
+            + (r.time_in_remark ? ' <span style="color:#854F0B;font-weight:600;">· ' + (typeof tiNoteHtml === 'function' ? (tiLunchBackBy(r.time_in_remark, r.time_in) ? '🍽 ' : '📝 ') + tiNoteHtml(r) : '📝 ' + escHtml(r.time_in_remark)) + '</span>' : '') + '</td></tr>';
         });
       }
     });
@@ -6728,7 +6728,7 @@ html, body {
             var when = new Date(r.time_out).toLocaleDateString('en-MY', { day: 'numeric', month: 'short' }) + ' · ' + fcDateTime(r.time_out).split(', ')[1]
               + ' → ' + (woEndedAt(r) ? fcDateTime(woEndedAt(r).toISOString()).split(', ')[1] : 'still out');
             h += '<tr class="tor-staff-trips"><td colspan="6">' + when + ' · ' + escHtml(r.purpose || '') + ' · <b>' + fmtTimeOffDuration(torWoMinutes(r)) + '</b> ' + torWoBadge(r)
-              + (r.time_in_remark ? ' <span style="color:#854F0B;font-weight:600;">· 📝 ' + escHtml(r.time_in_remark) + '</span>' : '') + '</td></tr>';
+              + (r.time_in_remark ? ' <span style="color:#854F0B;font-weight:600;">· ' + (typeof tiNoteHtml === 'function' ? (tiLunchBackBy(r.time_in_remark, r.time_in) ? '🍽 ' : '📝 ') + tiNoteHtml(r) : '📝 ' + escHtml(r.time_in_remark)) + '</span>' : '') + '</td></tr>';
           });
         }
       });
@@ -8607,6 +8607,7 @@ html, body {
 
   async function adminStartTimeOff(timeOutDate) {
     if (adminTimeoffNotLiveYet()) { alert(ADMIN_TIMEOFF_NOT_LIVE_MSG); return; }
+    if (typeof attGuardLeave === 'function' && !(await attGuardLeave())) return; // on lunch: see js/attendance.js
     var me = JSON.parse(localStorage.getItem('mjm_user') || '{}');
     var reasonEl = document.getElementById('admin-timeoff-reason');
     var reason = reasonEl ? reasonEl.value.trim() : '';

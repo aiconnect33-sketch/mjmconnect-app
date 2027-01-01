@@ -1030,6 +1030,7 @@ async function timeOutAtCustomTime() {
 
 async function startTimeOff(timeOutDate) {
   if (timeoffNotLiveYet()) { alert(TIMEOFF_NOT_LIVE_MSG); return; }
+  if (typeof attGuardLeave === 'function' && !(await attGuardLeave())) return; // on lunch: see js/attendance.js
   var me = timeOffMe();
   var reasonEl = document.getElementById('timeoff-reason');
   var reason = reasonEl ? reasonEl.value.trim() : '';
